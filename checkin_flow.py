@@ -1,0 +1,326 @@
+"""What a check-in shows (prepare_*) and what answering it changes in the vault (apply_*).
+
+No UI here. Personal thoughts are read only from personal/ and only for the local review;
+they are never handed to the echo index or the advisor.
+"""
+from __future__ import annotations
+
+from collections import Counter
+from dataclasses import asdict, dataclass, field
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+from advisor import Advisor, Conflict
+from checkins import (
+    Commitment,
+    DailyRecord,
+    WeeklyRecord,
+    deferred_conflicts,
+    iso_week,
+    last_direction_lines,
+    load_daily,
+    load_weekly,
+    open_commitment,
+    records_between,
+    write_daily,
+    write_weekly,
+)
+from echoes import EchoIndex
+from vault import Thought, find_thought, iter_thoughts, load_thought, share_thought, update_thought
+
+STALLED_AFTER = timedelta(days=14)
+
+
+@dataclass
+class EchoItem:
+    thought: Thought
+    matches: list[tuple[Thought, float]]
+    let_go_dates: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
+class DailyPlan:
+    for_date: date
+    commitment: Commitment | None
+    candidates: list[Thought]
+    echoes: list[EchoItem]
+    conflicts: list[Conflict]
+    personal: list[Thought]
+    existing: DailyRecord | None
+
+
+@dataclass
+class WeeklyPlan:
+    week: str
+    for_date: date
+    commitment: Commitment | None
+    direction: str | None
+    candidates: list[Thought]
+    circling: list[EchoItem]
+    stalled: list[Thought]
+    deferred: list[Conflict]
+    personal: list[Thought]
+    existing: WeeklyRecord | None
+
+
+@dataclass
+class Answers:
+    result: str | None = None
+    note: str = ""
+    idea_done: bool = False
+    next_text: str = ""
+    next_step: str = ""
+    next_thought_id: str | None = None
+    echo: dict[str, str] = field(default_factory=dict)
+    conflict: dict[tuple[str, str], tuple[str, str]] = field(default_factory=dict)
+    stalled: dict[str, str] = field(default_factory=dict)
+    personal: dict[str, str] = field(default_factory=dict)
+
+
+# ---------------------------------------------------------------------------
+# Preparing
+# ---------------------------------------------------------------------------
+
+def _directions(started: list[Thought], commitment: Commitment | None,
+                lines: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    out = [(f"thought:{t.id}", t.text) for t in started]
+    if commitment is not None:
+        out.append(("commitment", commitment.step or commitment.text))
+    out.extend((f"week:{w}", line) for w, line in lines)
+    return out
+
+
+def _let_go_dates(matches: list[tuple[Thought, float]]) -> dict[str, str]:
+    return {m.id: str(m.meta.get("status_changed", "")) for m, _ in matches if m.status == "let_go"}
+
+
+def prepare_daily(root: Path, today: date, index: EchoIndex, advisor: Advisor, threshold: float) -> DailyPlan:
+    shared = list(iter_thoughts(root))
+    index.sync(shared)
+    by_id = {t.id: t for t in shared}
+    todays = [t for t in shared if t.day == today]
+
+    echoes = []
+    for t in todays:
+        matches = [(by_id[i], s) for i, s in index.echoes(t, threshold, today) if i in by_id]
+        if matches:
+            echoes.append(EchoItem(t, matches, _let_go_dates(matches)))
+
+    commitment = open_commitment(root, before=today)
+    started = [t for t in shared if t.status == "started"]
+    conflicts: list[Conflict] = []
+    if todays:
+        neighbours = {t.id: [by_id[i] for i, _ in index.nearest(t, 5, today) if i in by_id] for t in todays}
+        directions = _directions(started, commitment, last_direction_lines(root, 4, before=today))
+        conflicts = [c for c in advisor.find_conflicts(todays, neighbours, directions)
+                     if c.other_ref != f"thought:{c.new_id}"]
+
+    personal = [t for t in iter_thoughts(root, private=True) if t.day == today]
+    return DailyPlan(today, commitment, started, echoes, conflicts, personal, load_daily(root, today))
+
+
+def _stalled(root: Path, shared: list[Thought], today: date) -> list[Thought]:
+    recent = records_between(root, today - STALLED_AFTER, today)
+    recent_next = {r.next.thought_id for r in recent if r.next and r.next.thought_id}
+    out = []
+    for t in shared:
+        if t.status != "started" or t.id in recent_next:
+            continue
+        changed = t.meta.get("status_changed")
+        changed_on = date.fromisoformat(str(changed)) if changed else t.day
+        if changed_on < today - STALLED_AFTER:
+            out.append(t)
+    return out
+
+
+def _ref_text(ref: str, by_id: dict[str, Thought], commitment: Commitment | None,
+              lines: dict[str, str]) -> str:
+    kind, _, key = ref.partition(":")
+    if kind == "thought" and key in by_id:
+        return by_id[key].text
+    if kind == "commitment" and commitment is not None:
+        return commitment.step or commitment.text
+    if kind == "week":
+        return lines.get(key, "")
+    return ""
+
+
+def prepare_weekly(root: Path, today: date, index: EchoIndex, advisor: Advisor, threshold: float) -> WeeklyPlan:
+    week = iso_week(today)
+    start = today - timedelta(days=today.weekday())
+    shared = list(iter_thoughts(root))
+    index.sync(shared)
+    by_id = {t.id: t for t in shared}
+    week_thoughts = [t for t in shared if start <= t.day <= today]
+
+    referenced = Counter()
+    echoers: dict[str, list[Thought]] = {}
+    for t in week_thoughts:
+        for i in t.meta.get("echo_of") or []:
+            referenced[i] += 1
+            echoers.setdefault(i, []).append(t)
+    circling = []
+    for i, count in referenced.items():
+        if count >= 2 and i in by_id:
+            matches = [(t, 0.0) for t in echoers[i]]
+            circling.append(EchoItem(by_id[i], matches, _let_go_dates([(by_id[i], 0.0)])))
+
+    commitment = open_commitment(root, before=today)
+    lines = last_direction_lines(root, 4, before=today)
+    line_by_week = dict(lines)
+    deferred = [Conflict(d["new"], d["old"], _ref_text(d["old"], by_id, commitment, line_by_week), "")
+                for d in deferred_conflicts(root, start, today)]
+
+    direction = None
+    if week_thoughts:
+        direction = advisor.direction_line(week_thoughts, records_between(root, start, today), lines)
+
+    existing = load_weekly(root, week)
+    if existing is not None and existing.for_date != today:
+        existing = None
+    personal = [t for t in iter_thoughts(root, private=True) if t.status == "open"]
+    started = [t for t in shared if t.status == "started"]
+    return WeeklyPlan(week, today, commitment, direction, started, circling,
+                      _stalled(root, shared, today), deferred, personal, existing)
+
+
+def concrete_step(advisor: Advisor, root: Path, text: str, thought_id: str | None) -> str:
+    linked = find_thought(root, thought_id) if thought_id else None
+    echoes = []
+    if linked is not None:
+        echoes = [e for e in (find_thought(root, i) for i in linked.meta.get("echo_of") or []) if e]
+    return advisor.concretize(text, linked, echoes) or text
+
+
+# ---------------------------------------------------------------------------
+# Applying
+# ---------------------------------------------------------------------------
+
+class _Shared:
+    """Fresh view of shared thoughts, kept current as fields are updated."""
+
+    def __init__(self, root: Path, today: date):
+        self.today = today
+        self.by_id = {t.id: t for t in iter_thoughts(root)}
+
+    def set(self, thought_id: str | None, **fields) -> None:
+        t = self.by_id.get(thought_id) if thought_id else None
+        if t is not None:
+            self.by_id[t.id] = update_thought(t, today=self.today, **fields)
+
+    def append(self, thought_id: str, key: str, value: str) -> None:
+        t = self.by_id.get(thought_id)
+        if t is not None:
+            current = list(t.meta.get(key) or [])
+            if value not in current:
+                self.set(thought_id, **{key: current + [value]})
+
+    def status(self, thought_id: str | None) -> str | None:
+        t = self.by_id.get(thought_id) if thought_id else None
+        return t.status if t else None
+
+
+ECHO_STATUS = {"start": "started", "let_go": "let_go"}
+STALLED_STATUS = {"continue": "started", "done": "done", "let_go": "let_go"}
+
+
+def _apply_yesterday(shared: _Shared, commitment: Commitment | None, answers: Answers) -> dict | None:
+    if commitment is None or not answers.result:
+        return None
+    c = asdict(commitment)
+    c["set_on"] = commitment.set_on.isoformat()
+    if answers.result == "yes" and answers.idea_done and commitment.thought_id:
+        shared.set(commitment.thought_id, status="done")
+    return {"commitment": c, "result": answers.result, "note": answers.note, "idea_done": answers.idea_done}
+
+
+def _apply_echoes(shared: _Shared, items: list[EchoItem], answers: Answers, record_echo_of: bool) -> list[dict]:
+    decisions = []
+    for item in items:
+        tid = item.thought.id
+        if record_echo_of:
+            shared.set(tid, echo_of=[m.id for m, _ in item.matches])
+        decision = answers.echo.get(tid)
+        if decision:
+            if decision in ECHO_STATUS:
+                shared.set(tid, status=ECHO_STATUS[decision])
+            decisions.append({"kind": "echo", "thought": tid, "decision": decision})
+    return decisions
+
+
+def _apply_conflicts(shared: _Shared, conflicts: list[Conflict], answers: Answers) -> list[dict]:
+    decisions = []
+    for c in conflicts:
+        key = (c.new_id, c.other_ref)
+        if key not in answers.conflict:
+            continue
+        decision, note = answers.conflict[key]
+        kind, _, old_id = c.other_ref.partition(":")
+        old_id = old_id if kind == "thought" else None
+        if decision == "new":
+            if old_id:
+                shared.set(old_id, status="let_go")
+                shared.append(c.new_id, "supersedes", old_id)
+                shared.append(c.new_id, "conflicts_with", old_id)
+        elif decision == "old":
+            shared.set(c.new_id, status="let_go")
+            if old_id:
+                shared.append(c.new_id, "conflicts_with", old_id)
+        elif decision == "both":
+            if old_id:
+                shared.append(c.new_id, "conflicts_with", old_id)
+            shared.set(c.new_id, conflict_note=note)
+        decisions.append({"kind": "conflict", "new": c.new_id, "old": c.other_ref,
+                          "decision": decision, "note": note})
+    return decisions
+
+
+def _apply_personal(root: Path, personal: list[Thought], answers: Answers, today: date) -> None:
+    for t in personal:
+        decision = answers.personal.get(t.id)
+        if decision in (None, "keep") or not t.path.exists():
+            continue
+        fresh = load_thought(t.path)
+        if decision == "share":
+            share_thought(root, fresh)
+        elif decision == "let_go":
+            update_thought(fresh, today=today, status="let_go")
+
+
+def _apply_next(shared: _Shared, answers: Answers, today: date) -> Commitment | None:
+    if not answers.next_text.strip():
+        return None
+    if answers.next_thought_id and shared.status(answers.next_thought_id) == "open":
+        shared.set(answers.next_thought_id, status="started")
+    return Commitment(answers.next_text.strip(), (answers.next_step or answers.next_text).strip(),
+                      answers.next_thought_id, today)
+
+
+def apply_daily(root: Path, plan: DailyPlan, answers: Answers, now: datetime) -> DailyRecord:
+    today = plan.for_date
+    shared = _Shared(root, today)
+    yesterday = _apply_yesterday(shared, plan.commitment, answers)
+    decisions = _apply_echoes(shared, plan.echoes, answers, record_echo_of=True)
+    decisions += _apply_conflicts(shared, plan.conflicts, answers)
+    _apply_personal(root, plan.personal, answers, today)
+    rec = DailyRecord(today, now, yesterday, _apply_next(shared, answers, today), decisions)
+    write_daily(root, rec)
+    return rec
+
+
+def apply_weekly(root: Path, plan: WeeklyPlan, answers: Answers, now: datetime) -> WeeklyRecord:
+    today = plan.for_date
+    shared = _Shared(root, today)
+    yesterday = _apply_yesterday(shared, plan.commitment, answers)
+    decisions = _apply_echoes(shared, plan.circling, answers, record_echo_of=False)
+    decisions += _apply_conflicts(shared, plan.deferred, answers)
+    for t in plan.stalled:
+        decision = answers.stalled.get(t.id)
+        if decision in STALLED_STATUS:
+            shared.set(t.id, status=STALLED_STATUS[decision])
+            decisions.append({"kind": "stalled", "thought": t.id, "decision": decision})
+    _apply_personal(root, plan.personal, answers, today)
+    rec = WeeklyRecord(plan.week, today, now, yesterday, plan.direction,
+                       _apply_next(shared, answers, today), decisions)
+    write_weekly(root, rec)
+    return rec

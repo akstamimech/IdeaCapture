@@ -113,3 +113,16 @@ def test_records_between_mixes_daily_and_weekly_in_order(vault, now):
     write_daily(vault, daily(date(2026, 12, 14), now))
     out = records_between(vault, date(2026, 12, 14), date(2026, 12, 20))
     assert [r.for_date for r in out] == [date(2026, 12, 14), date(2026, 12, 18), date(2026, 12, 20)]
+
+
+def test_malformed_records_are_ignored(vault, now):
+    write_daily(vault, daily(date(2026, 12, 14), now, Commitment("kept", "k", None, date(2026, 12, 14))))
+    bad = vault / "checkins/daily/2026/12/2026-12-15.md"
+    bad.write_text("---\nkind: daily\nanswered_at: soon\n---\n\nx\n", encoding="utf-8")
+    (vault / "checkins/weekly/2026-W50.md").write_text(
+        "---\nkind: weekly\nweek: 2026-W50\nfor_date: someday\ndirection: Good line\n---\n\nx\n", encoding="utf-8")
+    assert load_daily(vault, date(2026, 12, 15)) is None
+    assert is_done(vault, "daily", date(2026, 12, 15)) is False
+    assert open_commitment(vault, before=date(2026, 12, 16)).text == "kept"
+    assert last_direction_lines(vault, 4) == []
+    assert load_weekly(vault, "2026-W50") is None

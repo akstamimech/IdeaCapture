@@ -179,3 +179,39 @@ def test_navigation_moves_between_screens(root):
     w.go(1)
     w.go(1)  # Next on the last screen is Finish; unanswered, it jumps to the missing answer
     assert w.current == "yesterday" and "Did you" in w.message.cget("text")
+
+
+def test_failed_save_keeps_window_open_with_message(root):
+    w = CheckinWindow(root, empty_daily(), forced=True, can_snooze=False, on_done=lambda a: False,
+                      on_snooze=lambda: None, make_step=lambda t, i: t)
+    root.update()
+    w.next_var.set("x")
+    assert w.finish() is False
+    root.update()
+    assert w.winfo_exists() and "save" in w.message.cget("text").lower()
+
+
+def test_weekly_stalled_defaults_to_decide_later(root):
+    plan = WeeklyPlan("2026-W51", date(2026, 12, 20), None, None, [], [],
+                      [thought("s1", "old start", "started")], [], [], None)
+    w, got = make(root, plan)
+    w.next_var.set("x")
+    w.finish()
+    assert got["done"][0].stalled == {"s1": "later"}
+
+
+def test_personal_screen_does_not_claim_local_only():
+    from checkin_window import TITLES
+    assert "never sent to Claude" in TITLES["personal"] and "PC" not in TITLES["personal"]
+
+
+def test_next_screen_fits_at_high_dpi_scaling(root):
+    root.tk.call("tk", "scaling", 2.0)
+    plan = empty_daily(candidates=[thought(f"c{i}", f"started idea number {i} with a longer title") for i in range(5)])
+    w, _ = make(root, plan)
+    for _ in range(5):
+        root.update()
+    box = w.step_box
+    bottom = box.winfo_rooty() + box.winfo_height()
+    assert box.winfo_height() > 60
+    assert bottom <= w.message.winfo_rooty()

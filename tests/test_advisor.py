@@ -128,3 +128,17 @@ def test_models_per_call():
     assert [c["model"] for c in client.calls] == ["claude-haiku-5-5", "claude-haiku-5-5", "claude-sonnet-5-5"]
     assert all("No praise" in c["system"] for c in client.calls)
     assert [c["max_tokens"] for c in client.calls] == [300, 800, 120]
+
+
+def test_real_client_has_short_timeout_and_one_retry(monkeypatch):
+    import anthropic
+    seen = {}
+
+    class Fake:
+        def __init__(self, **kw):
+            seen.update(kw)
+            self.messages = SimpleNamespace(create=lambda **k: SimpleNamespace(content=[SimpleNamespace(text="ok")]))
+
+    monkeypatch.setattr(anthropic, "Anthropic", Fake)
+    assert Advisor("key").concretize("step", None, []) == "ok"
+    assert seen == {"api_key": "key", "timeout": 30, "max_retries": 1}

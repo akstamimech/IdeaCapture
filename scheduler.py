@@ -75,3 +75,17 @@ class Snooze:
 
     def is_snoozed(self, now: datetime) -> bool:
         return self.until is not None and now < self.until
+
+
+@dataclass
+class RetryGate:
+    """After a check-in fails to prepare, wait an hour before trying that kind again."""
+
+    blocked_until: dict = field(default_factory=dict)
+
+    def fail(self, kind: str, now: datetime) -> None:
+        self.blocked_until[kind] = now + timedelta(hours=1)
+
+    def blocked(self, kind: str, now: datetime) -> bool:
+        until = self.blocked_until.get(kind)
+        return until is not None and now < until

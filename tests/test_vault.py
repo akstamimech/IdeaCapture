@@ -117,3 +117,42 @@ def test_header_is_valid_yaml_and_ids_found(vault, now):
     meta = yaml.safe_load(header)
     assert find_thought(vault, meta["id"]).text == "Find me"
     assert find_thought(vault, "missing") is None
+
+
+def test_onedrive_conflict_copy_is_loaded_once(vault, now):
+    import os, shutil, time as _t
+    p = save_thought(vault, "Duplicate me", now=now)
+    copy = p.with_name(p.stem + "-DESKTOP-ABC.md")
+    shutil.copy(p, copy)
+    later = _t.time() + 10
+    os.utime(copy, (later, later))
+    found = [t for t in iter_thoughts(vault) if t.text == "Duplicate me"]
+    assert len(found) == 1 and found[0].path == copy  # the newest version wins
+
+
+def test_shared_scan_skips_file_still_marked_private(vault, now):
+    import shutil
+    p = save_thought(vault, "dragged across by hand", private=True, now=now)
+    dest = vault / "thoughts" / "2026" / "12" / p.name
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(p), str(dest))
+    assert [t.text for t in iter_thoughts(vault)] == []
+
+
+def test_write_atomic_retries_when_file_is_locked(tmp_path, monkeypatch):
+    import os
+    import vault as v
+    calls = {"n": 0}
+    real = os.replace
+
+    def flaky(a, b):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise PermissionError("locked by OneDrive")
+        return real(a, b)
+
+    monkeypatch.setattr(v.os, "replace", flaky)
+    monkeypatch.setattr(v, "RETRY_DELAY", 0)
+    target = tmp_path / "x.md"
+    v.write_atomic(target, "hello")
+    assert target.read_text(encoding="utf-8") == "hello" and calls["n"] == 3

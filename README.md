@@ -52,7 +52,8 @@ The first voice note downloads the Whisper speech model once (about 500 MB for `
   answered. You can snooze it once for an hour. If your PC was off or asleep, it opens when
   you're back that evening. It asks:
   1. Whether you did your last one thing (yes, partly or no).
-  2. About today's ideas that echo earlier ones (start, later, let go), and ones that
+  2. About new ideas since your last check-in (up to a week back, so weekends count) that
+     echo earlier ones (start, later, let go), and ones that
      contradict a direction you've set, with Claude's advice.
   3. Your next one thing, which Claude can make concrete.
   4. Today's personal thoughts: keep private, share with Claude, or let go.

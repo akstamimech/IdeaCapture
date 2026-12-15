@@ -29,6 +29,18 @@ from echoes import EchoIndex
 from vault import Thought, find_thought, iter_thoughts, load_thought, share_thought, update_thought
 
 STALLED_AFTER = timedelta(days=14)
+NEW_WINDOW = timedelta(days=7)  # unchecked thoughts this recent count as new (weekends, missed days)
+
+
+def _as_list(value) -> list:
+    return [str(v) for v in value] if isinstance(value, list) else []
+
+
+def _as_date(value, fallback: date) -> date:
+    try:
+        return date.fromisoformat(str(value)) if value else fallback
+    except ValueError:
+        return fallback
 
 
 @dataclass
@@ -47,6 +59,7 @@ class DailyPlan:
     conflicts: list[Conflict]
     personal: list[Thought]
     existing: DailyRecord | None
+    new: list[Thought] = field(default_factory=list)  # shared thoughts checked in this check-in
 
 
 @dataclass
@@ -98,11 +111,12 @@ def prepare_daily(root: Path, today: date, index: EchoIndex, advisor: Advisor, t
     shared = list(iter_thoughts(root))
     index.sync(shared)
     by_id = {t.id: t for t in shared}
-    todays = [t for t in shared if t.day == today]
+    # New = not yet looked at by a check-in, from the last week: covers weekends and missed days.
+    todays = [t for t in shared if not t.meta.get("checked_on") and today - NEW_WINDOW < t.day <= today]
 
     echoes = []
     for t in todays:
-        matches = [(by_id[i], s) for i, s in index.echoes(t, threshold, today) if i in by_id]
+        matches = [(by_id[i], s) for i, s in index.echoes(t, threshold, t.day) if i in by_id]
         if matches:
             echoes.append(EchoItem(t, matches, _let_go_dates(matches)))
 
@@ -110,13 +124,13 @@ def prepare_daily(root: Path, today: date, index: EchoIndex, advisor: Advisor, t
     started = [t for t in shared if t.status == "started"]
     conflicts: list[Conflict] = []
     if todays:
-        neighbours = {t.id: [by_id[i] for i, _ in index.nearest(t, 5, today) if i in by_id] for t in todays}
+        neighbours = {t.id: [by_id[i] for i, _ in index.nearest(t, 5, t.day) if i in by_id] for t in todays}
         directions = _directions(started, commitment, last_direction_lines(root, 4, before=today))
         conflicts = [c for c in advisor.find_conflicts(todays, neighbours, directions)
                      if c.other_ref != f"thought:{c.new_id}"]
 
     personal = [t for t in iter_thoughts(root, private=True) if t.day == today]
-    return DailyPlan(today, commitment, started, echoes, conflicts, personal, load_daily(root, today))
+    return DailyPlan(today, commitment, started, echoes, conflicts, personal, load_daily(root, today), todays)
 
 
 def _stalled(root: Path, shared: list[Thought], today: date) -> list[Thought]:
@@ -126,9 +140,7 @@ def _stalled(root: Path, shared: list[Thought], today: date) -> list[Thought]:
     for t in shared:
         if t.status != "started" or t.id in recent_next:
             continue
-        changed = t.meta.get("status_changed")
-        changed_on = date.fromisoformat(str(changed)) if changed else t.day
-        if changed_on < today - STALLED_AFTER:
+        if _as_date(t.meta.get("status_changed"), t.day) < today - STALLED_AFTER:
             out.append(t)
     return out
 
@@ -156,7 +168,7 @@ def prepare_weekly(root: Path, today: date, index: EchoIndex, advisor: Advisor, 
     referenced = Counter()
     echoers: dict[str, list[Thought]] = {}
     for t in week_thoughts:
-        for i in t.meta.get("echo_of") or []:
+        for i in _as_list(t.meta.get("echo_of")):
             referenced[i] += 1
             echoers.setdefault(i, []).append(t)
     circling = []
@@ -168,9 +180,11 @@ def prepare_weekly(root: Path, today: date, index: EchoIndex, advisor: Advisor, 
     commitment = open_commitment(root, before=today)
     lines = last_direction_lines(root, 4, before=today)
     line_by_week = dict(lines)
+    # Every conflict still deferred, from any week, while its new idea is still alive.
     deferred = [Conflict(d["new"], d["old"], _ref_text(d["old"], by_id, commitment, line_by_week), "",
-                         by_id[d["new"]].text if d["new"] in by_id else "")
-                for d in deferred_conflicts(root, start, today)]
+                         by_id[d["new"]].text)
+                for d in deferred_conflicts(root, date.min, today)
+                if d.get("new") in by_id and by_id[d["new"]].status not in ("let_go", "done")]
 
     direction = None
     if week_thoughts:
@@ -189,7 +203,7 @@ def concrete_step(advisor: Advisor, root: Path, text: str, thought_id: str | Non
     linked = find_thought(root, thought_id) if thought_id else None
     echoes = []
     if linked is not None:
-        echoes = [e for e in (find_thought(root, i) for i in linked.meta.get("echo_of") or []) if e]
+        echoes = [e for e in (find_thought(root, i) for i in _as_list(linked.meta.get("echo_of"))) if e]
     return advisor.concretize(text, linked, echoes) or text
 
 
@@ -212,7 +226,7 @@ class _Shared:
     def append(self, thought_id: str, key: str, value: str) -> None:
         t = self.by_id.get(thought_id)
         if t is not None:
-            current = list(t.meta.get(key) or [])
+            current = _as_list(t.meta.get(key))
             if value not in current:
                 self.set(thought_id, **{key: current + [value]})
 
@@ -303,6 +317,8 @@ def apply_daily(root: Path, plan: DailyPlan, answers: Answers, now: datetime) ->
     yesterday = _apply_yesterday(shared, plan.commitment, answers)
     decisions = _apply_echoes(shared, plan.echoes, answers, record_echo_of=True)
     decisions += _apply_conflicts(shared, plan.conflicts, answers)
+    for t in plan.new:
+        shared.set(t.id, checked_on=today.isoformat())
     _apply_personal(root, plan.personal, answers, today)
     rec = DailyRecord(today, now, yesterday, _apply_next(shared, answers, today), decisions)
     write_daily(root, rec)

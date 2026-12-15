@@ -30,7 +30,7 @@ TITLES = {
     "stalled": "Started, but not moving",
     "decisions": "Ideas that came back",
     "next": "Your next one thing",
-    "personal": "Personal thoughts (stay on this PC)",
+    "personal": "Personal thoughts (never sent to Claude)",
 }
 
 
@@ -78,7 +78,7 @@ class CheckinWindow(tk.Toplevel):
         self.echo_vars = {i.thought.id: tk.StringVar(self, "later") for i in self._echo_items()}
         self.conflict_vars = {(c.new_id, c.other_ref): tk.StringVar(self, "defer") for c in self._conflicts()}
         self.conflict_notes = {k: tk.StringVar(self, "") for k in self.conflict_vars}
-        self.stalled_vars = {t.id: tk.StringVar(self, "continue") for t in getattr(plan, "stalled", [])}
+        self.stalled_vars = {t.id: tk.StringVar(self, "later") for t in getattr(plan, "stalled", [])}
         self.personal_vars = {t.id: tk.StringVar(self, "keep") for t in plan.personal}
         self.next_var.trace_add("write", self._next_edited)
         self._prefill()
@@ -96,9 +96,9 @@ class CheckinWindow(tk.Toplevel):
         self.heading.pack(fill="x")
         self.step_label = tk.Label(outer, bg=BG, fg=QUIET, font=SMALL, anchor="w")
         self.step_label.pack(fill="x", pady=(0, 8))
-        self.body = tk.Frame(outer, bg=BG, width=560, height=380)
+        tk.Frame(outer, bg=BG, width=560, height=0).pack()  # keeps the width steady between screens
+        self.body = tk.Frame(outer, bg=BG)
         self.body.pack(fill="both", expand=True)
-        self.body.pack_propagate(False)
         self.message = tk.Label(outer, bg=BG, fg=WARN, font=SMALL, anchor="w", wraplength=WRAP, justify="left")
         self.message.pack(fill="x", pady=(8, 0))
 
@@ -252,7 +252,7 @@ class CheckinWindow(tk.Toplevel):
             if since:
                 self._label(card, f"Started on {since}", font=SMALL, fg=QUIET, bg=CARD).pack(fill="x")
             self._radios(card, self.stalled_vars[t.id],
-                         [("continue", "Keep going"), ("done", "Done"), ("let_go", "Let go")]).pack(fill="x", pady=(6, 0))
+                         [("continue", "Keep going"), ("done", "Done"), ("let_go", "Let go"), ("later", "Decide later")]).pack(fill="x", pady=(6, 0))
 
     def _screen_decisions(self, body):
         area = ScrollArea(body)
@@ -404,6 +404,9 @@ class CheckinWindow(tk.Toplevel):
             stalled={k: v.get() for k, v in self.stalled_vars.items()},
             personal={k: v.get() for k, v in self.personal_vars.items()},
         )
-        self.on_done(answers)
+        if self.on_done(answers) is False:
+            self.message.config(text="Couldn't save your check-in. Your answers are still here; "
+                                     "try Finish again in a moment.", fg=WARN)
+            return False
         self.destroy()
         return True

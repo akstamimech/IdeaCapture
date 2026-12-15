@@ -12,6 +12,7 @@ import platform
 import re
 import shutil
 import socket
+import time
 import unicodedata
 import uuid
 import wave
@@ -26,6 +27,7 @@ APP_VERSION = "0.3.0"
 SCHEMA_VERSION = 2
 SAMPLE_RATE = 16000
 STATUSES = ("open", "started", "done", "let_go")
+RETRY_DELAY = 0.5  # seconds between tries when OneDrive has a file locked
 
 SHARED_DIR = "thoughts"
 SHARED_AUDIO_DIR = "audio"
@@ -129,7 +131,14 @@ def write_atomic(path: Path, content: str) -> None:
     """Write via a temporary file so OneDrive never syncs a half-written file."""
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(content, encoding="utf-8")
-    os.replace(tmp, path)
+    for attempt in range(5):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if attempt == 4:
+                raise
+            time.sleep(RETRY_DELAY)
 
 
 def dump_document(meta: dict, body: str) -> str:
@@ -171,14 +180,27 @@ def load_thought(path: Path) -> Thought:
 def iter_thoughts(root: Path, *, private: bool = False) -> Iterator[Thought]:
     """Shared thoughts, or with private=True personal ones; never both. Oldest first."""
     base = root / (PERSONAL_DIR if private else SHARED_DIR)
-    loaded = []
+    by_id: dict[str, tuple[float, Thought]] = {}
     for path in sorted(base.rglob("*.md")):
         try:
-            loaded.append(load_thought(path))
+            t = load_thought(path)
+            mtime = path.stat().st_mtime
         except (OSError, ValueError, UnicodeDecodeError) as exc:
             logging.warning("Skipping unreadable thought %s: %s", path, exc)
-    loaded.sort(key=lambda t: t.created)
-    yield from loaded
+            continue
+        if not private and t.private:
+            # Moved into thoughts/ by hand but still marked personal: never treat it as shared.
+            logging.warning("Skipping %s: marked personal but stored with shared thoughts", path)
+            continue
+        if t.id in by_id:
+            # A OneDrive conflict copy: same thought twice. Keep the newest version.
+            keep, drop = (t, by_id[t.id][1]) if mtime > by_id[t.id][0] else (by_id[t.id][1], t)
+            logging.warning("Duplicate thought id %s: using %s, ignoring %s", t.id, keep.path, drop.path)
+            if keep is t:
+                by_id[t.id] = (mtime, t)
+            continue
+        by_id[t.id] = (mtime, t)
+    yield from sorted((t for _, t in by_id.values()), key=lambda t: t.created)
 
 
 def find_thought(root: Path, thought_id: str) -> Thought | None:

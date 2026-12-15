@@ -60,3 +60,14 @@ def test_schedule_from_config():
 def test_bad_config_falls_back():
     s = schedule_from_config({"checkin_time": "25:99", "checkin_days": ["funday"], "weekly_day": "never"})
     assert s == Schedule()
+
+
+def test_retry_gate_blocks_for_an_hour_after_failure():
+    from scheduler import RetryGate
+    g = RetryGate()
+    t0 = at(2026, 12, 15, 18, 0)
+    assert not g.blocked("daily", t0)
+    g.fail("daily", t0)
+    assert g.blocked("daily", t0 + timedelta(minutes=59))
+    assert not g.blocked("weekly", t0 + timedelta(minutes=1))
+    assert not g.blocked("daily", t0 + timedelta(minutes=61))

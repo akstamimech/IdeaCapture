@@ -198,16 +198,17 @@ def test_stalled_excluded_when_recently_the_next_thing(vault, now):
 
 def test_apply_weekly_stalled_and_deferred(vault, now):
     old = update_thought(save(vault, "old start", date(2026, 11, 1)), today=date(2026, 11, 30), status="started")
+    n1 = save(vault, "leave the job", date(2026, 12, 15))
     write_daily(vault, DailyRecord(date(2026, 12, 15), now, None, None, [
-        {"kind": "conflict", "new": "n1", "old": "commitment", "decision": "defer", "note": ""}]))
+        {"kind": "conflict", "new": n1.id, "old": "commitment", "decision": "defer", "note": ""}]))
     plan = prepare_weekly(vault, SUNDAY, FakeIndex(), FakeAdvisor(), 0.75)
-    assert [(c.new_id, c.other_ref, c.new_text) for c in plan.deferred] == [("n1", "commitment", "")]
-    rec = apply_weekly(vault, plan, Answers(stalled={old.id: "let_go"}, conflict={("n1", "commitment"): ("old", "")},
+    assert [(c.new_id, c.other_ref, c.new_text) for c in plan.deferred] == [(n1.id, "commitment", "leave the job")]
+    rec = apply_weekly(vault, plan, Answers(stalled={old.id: "let_go"}, conflict={(n1.id, "commitment"): ("old", "")},
                                             next_text="Plan the week"), now)
     assert load_thought(old.path).status == "let_go"
     assert {"kind": "stalled", "thought": old.id, "decision": "let_go"} in rec.decisions
-    # No ideas this week, so no direction line is asked for.
-    assert rec.direction is None and rec.next.text == "Plan the week"
+    assert rec.direction == "Feeds the autonomy direction." and rec.next.text == "Plan the week"
+    assert load_thought(n1.path).status == "let_go"
 
 
 def test_deferred_conflict_carries_new_thought_text(vault, now):
@@ -226,3 +227,58 @@ def test_concrete_step_falls_back_to_text(vault):
             return None
 
     assert concrete_step(Down(), vault, "Book a lesson", None) == "Book a lesson"
+
+
+def test_prepare_daily_includes_unchecked_thoughts_from_recent_days(vault, now):
+    sat = save(vault, "weekend idea", date(2026, 12, 12))
+    old = save(vault, "ancient idea", date(2026, 12, 1))  # more than 7 days ago
+    e1 = save(vault, "earlier idea", date(2026, 12, 5))
+    idx = FakeIndex(echoes={sat.id: [(e1.id, 0.9)]})
+    adv = FakeAdvisor()
+    plan = prepare_daily(vault, TODAY, idx, adv, 0.75)
+    assert [i.thought.id for i in plan.echoes] == [sat.id]
+    sent = {t.id for t in adv.received}
+    assert sat.id in sent and old.id not in {t.id for t in plan_new(plan)}
+
+
+def plan_new(plan):
+    return plan.new
+
+
+def test_apply_marks_new_thoughts_checked_so_they_are_not_shown_again(vault, now):
+    sat = save(vault, "weekend idea", date(2026, 12, 12))
+    plan = prepare_daily(vault, TODAY, FakeIndex(), FakeAdvisor(), 0.75)
+    assert [t.id for t in plan.new] == [sat.id]
+    apply_daily(vault, plan, Answers(next_text="x"), now)
+    assert load_thought(sat.path).meta["checked_on"] == "2026-12-15"
+    assert prepare_daily(vault, date(2026, 12, 16), FakeIndex(), FakeAdvisor(), 0.75).new == []
+
+
+def test_prepare_tolerates_bad_hand_edited_fields(vault, now):
+    t = update_thought(save(vault, "started idea", date(2026, 11, 1)), today=date(2026, 11, 2), status="started")
+    update_thought(t, today=date(2026, 11, 2), status_changed="last week", echo_of="not a list")
+    x = save(vault, "this week", date(2026, 12, 15))
+    update_thought(x, today=date(2026, 12, 15), echo_of=12)
+    prepare_daily(vault, TODAY, FakeIndex(), FakeAdvisor(), 0.75)
+    plan = prepare_weekly(vault, SUNDAY, FakeIndex(), FakeAdvisor(), 0.75)
+    assert [s.id for s in plan.stalled] == [t.id]  # bad date falls back to the capture day
+
+
+def test_weekly_stalled_later_leaves_thought_alone(vault, now):
+    old = update_thought(save(vault, "old start", date(2026, 11, 1)), today=date(2026, 11, 30), status="started")
+    plan = prepare_weekly(vault, SUNDAY, FakeIndex(), FakeAdvisor(), 0.75)
+    rec = apply_weekly(vault, plan, Answers(stalled={old.id: "later"}, next_text="x"), now)
+    assert load_thought(old.path).meta["status_changed"] == "2026-11-30"
+    assert not [d for d in rec.decisions if d["kind"] == "stalled"]
+
+
+def test_deferred_conflict_carries_to_next_week_until_decided(vault, now):
+    new = save(vault, "leave the job", date(2026, 12, 15))
+    write_daily(vault, DailyRecord(date(2026, 12, 15), now, None, None, [
+        {"kind": "conflict", "new": new.id, "old": "commitment", "decision": "defer", "note": ""}]))
+    plan = prepare_weekly(vault, SUNDAY, FakeIndex(), FakeAdvisor(), 0.75)
+    apply_weekly(vault, plan, Answers(conflict={(new.id, "commitment"): ("defer", "")}, next_text="x"), now)
+    nxt = prepare_weekly(vault, date(2026, 12, 27), FakeIndex(), FakeAdvisor(), 0.75)
+    assert [c.new_id for c in nxt.deferred] == [new.id]
+    update_thought(load_thought(new.path), today=date(2026, 12, 26), status="let_go")
+    assert prepare_weekly(vault, date(2027, 1, 3), FakeIndex(), FakeAdvisor(), 0.75).deferred == []

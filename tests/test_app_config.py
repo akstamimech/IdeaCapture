@@ -29,3 +29,9 @@ def test_hotkey_bindings_parse_both_hotkeys():
     cfg["checkin_hotkey"] = "nonsense"
     bindings, errors = idea_capture.hotkey_bindings(cfg, show=lambda: None, checkin=lambda: None)
     assert len(bindings) == 1 and "checkin_hotkey" in errors[0]
+
+
+def test_config_float_falls_back_on_bad_value():
+    assert idea_capture.config_float({"echo_threshold": "high"}, "echo_threshold", 0.75) == 0.75
+    assert idea_capture.config_float({"echo_threshold": "0.8"}, "echo_threshold", 0.75) == 0.8
+    assert idea_capture.config_float({}, "echo_threshold", 0.75) == 0.75

@@ -117,7 +117,7 @@ class Advisor:
         if self._client is None:
             import anthropic
 
-            self._client = anthropic.Anthropic(api_key=self.api_key)
+            self._client = anthropic.Anthropic(api_key=self.api_key, timeout=30, max_retries=1)
         return self._client
 
     def _ask(self, model: str, max_tokens: int, prompt: str) -> str | None:

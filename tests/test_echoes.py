@@ -134,3 +134,20 @@ def test_safe_index_still_refuses_private(tmp_path):
     idx = SafeIndex(EchoIndex(tmp_path / "i.npz", BrokenEmbedder()))
     with pytest.raises(PrivacyError):
         idx.sync([thought("p", "dutch", D0, private=True)])
+
+
+def test_fast_embedder_keeps_model_in_given_folder(tmp_path, monkeypatch):
+    import sys, types
+    from echoes import FastEmbedder
+    seen = {}
+
+    class FakeTE:
+        def __init__(self, name, **kw):
+            seen.update(kw, name=name)
+
+        def embed(self, texts):
+            return [np.ones(3) for _ in texts]
+
+    monkeypatch.setitem(sys.modules, "fastembed", types.SimpleNamespace(TextEmbedding=FakeTE))
+    FastEmbedder(cache_dir=tmp_path / "models").embed(["x"])
+    assert seen["cache_dir"] == str(tmp_path / "models") and seen["name"] == FastEmbedder.MODEL

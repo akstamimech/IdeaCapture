@@ -24,7 +24,7 @@ def guard_private(thoughts: Iterable[Thought]) -> list[Thought]:
     items = list(thoughts)
     for t in items:
         if t.private:
-            raise PrivacyError(f"personal thought {t.id} must not leave the PC")
+            raise PrivacyError(f"personal thought {t.id} must never be indexed or sent to Claude")
     return items
 
 
@@ -37,14 +37,16 @@ class FastEmbedder:
 
     MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 
-    def __init__(self):
+    def __init__(self, cache_dir: Path | None = None):
+        self.cache_dir = cache_dir
         self._model = None
 
     def embed(self, texts: list[str]) -> np.ndarray:
         if self._model is None:
             from fastembed import TextEmbedding
 
-            self._model = TextEmbedding(self.MODEL)
+            kwargs = {"cache_dir": str(self.cache_dir)} if self.cache_dir else {}
+            self._model = TextEmbedding(self.MODEL, **kwargs)
             logging.info("Embedding model %s loaded", self.MODEL)
         vectors = np.array(list(self._model.embed(list(texts))), dtype="float32")
         norms = np.linalg.norm(vectors, axis=1, keepdims=True)

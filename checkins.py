@@ -153,14 +153,23 @@ def _weekly_from_meta(meta: dict) -> WeeklyRecord:
     )
 
 
+BAD_RECORD = (KeyError, ValueError, TypeError, AttributeError)
+
+
 def load_daily(root: Path, d: date) -> DailyRecord | None:
     meta = _read_meta(daily_path(root, d))
-    return _daily_from_meta(meta) if meta else None
+    try:
+        return _daily_from_meta(meta) if meta else None
+    except BAD_RECORD:
+        return None
 
 
 def load_weekly(root: Path, week: str) -> WeeklyRecord | None:
     meta = _read_meta(weekly_path(root, week))
-    return _weekly_from_meta(meta) if meta else None
+    try:
+        return _weekly_from_meta(meta) if meta else None
+    except BAD_RECORD:
+        return None
 
 
 def is_done(root: Path, kind: str, d: date) -> bool:
@@ -177,14 +186,14 @@ def _all_records(root: Path) -> list[DailyRecord | WeeklyRecord]:
         if meta:
             try:
                 records.append(_daily_from_meta(meta))
-            except (KeyError, ValueError):
+            except BAD_RECORD:
                 continue
     for path in (root / WEEKLY_DIR).glob("*.md"):
         meta = _read_meta(path)
         if meta:
             try:
                 records.append(_weekly_from_meta(meta))
-            except (KeyError, ValueError):
+            except BAD_RECORD:
                 continue
     # Same date: a weekly review counts as later than a daily check-in.
     records.sort(key=lambda r: (r.for_date, isinstance(r, WeeklyRecord), r.answered_at))
@@ -207,7 +216,10 @@ def last_direction_lines(root: Path, n: int = 4, before: date | None = None) -> 
         meta = _read_meta(path)
         if not meta or not meta.get("direction"):
             continue
-        rec = _weekly_from_meta(meta)
+        try:
+            rec = _weekly_from_meta(meta)
+        except BAD_RECORD:
+            continue
         if before is None or rec.for_date < before:
             lines.append((rec.for_date, rec.week, rec.direction))
     lines.sort()

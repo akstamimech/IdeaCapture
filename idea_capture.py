@@ -88,6 +88,14 @@ def load_config() -> dict:
     return cfg
 
 
+def config_float(cfg: dict, key: str, default: float) -> float:
+    try:
+        return float(cfg.get(key, default))
+    except (TypeError, ValueError):
+        logging.warning("Invalid %s %r in config.json, using %s", key, cfg.get(key), default)
+        return default
+
+
 def resolve_vault(cfg: dict) -> tuple[Path, str]:
     """Return the vault folder and a note to show the user if something is off."""
     custom = (cfg.get("vault_path") or "").strip()
@@ -451,10 +459,12 @@ class CaptureApp:
         self.tray = (start_tray(events, cfg["hotkey"], cfg["checkin_hotkey"])
                      if cfg.get("tray_icon", True) else None)
 
-        from scheduler import Snooze, schedule_from_config
+        from scheduler import RetryGate, Snooze, schedule_from_config
 
         self.schedule = schedule_from_config(cfg)
         self.snooze = Snooze()
+        self.retry = RetryGate()
+        self.prep_token = 0  # identifies the preparation in flight; a cancelled one is ignored
         self.checkin_window = None
         self.preparing = None  # the "Preparing…" window while a check-in is being prepared
 
@@ -481,7 +491,7 @@ class CaptureApp:
                 elif kind == "checkin_ready":
                     self.on_checkin_ready(*payload)
                 elif kind == "checkin_failed":
-                    self.on_checkin_failed(payload)
+                    self.on_checkin_failed(*payload)
                 elif kind == "transcribed":
                     self.on_transcribed(payload)
                 elif kind == "status":
@@ -518,7 +528,7 @@ class CaptureApp:
             now = datetime.now().astimezone()
             if self.checkin_window is None and self.preparing is None and not self.snooze.is_snoozed(now):
                 kind = due_kind(now, self.schedule, lambda k, d: is_done(self.vault, k, d))
-                if kind:
+                if kind and not self.retry.blocked(kind, now):
                     self.start_checkin(kind, forced=True)
         except Exception:
             logging.exception("Check-in tick failed")
@@ -541,16 +551,25 @@ class CaptureApp:
         win.title("Check-in")
         win.configure(bg=BG)
         win.attributes("-topmost", True)
-        win.protocol("WM_DELETE_WINDOW", lambda: None)
+        # A forced check-in can't be dismissed; an on-demand one can be cancelled while it prepares.
+        win.protocol("WM_DELETE_WINDOW", (lambda: None) if forced else self._cancel_preparing)
         tk.Label(win, text="Preparing your check-in…", bg=BG, fg=INK, font=("Segoe UI", 11),
                  padx=28, pady=20).pack()
+        if not forced:
+            tk.Button(win, text="Cancel", command=self._cancel_preparing, relief="flat", bg="#e9e9e6",
+                      fg=INK, font=("Segoe UI", 10)).pack(pady=(0, 14))
         win.update_idletasks()
         x = (win.winfo_screenwidth() - win.winfo_reqwidth()) // 2
         win.geometry(f"+{x}+{win.winfo_screenheight() // 3}")
         self.preparing = win
-        threading.Thread(target=self._prepare_worker, args=(kind, forced), daemon=True).start()
+        self.prep_token += 1
+        threading.Thread(target=self._prepare_worker, args=(kind, forced, self.prep_token), daemon=True).start()
 
-    def _prepare_worker(self, kind: str, forced: bool):
+    def _cancel_preparing(self):
+        self.prep_token += 1  # the result of the cancelled preparation will be ignored
+        self._close_preparing()
+
+    def _prepare_worker(self, kind: str, forced: bool, token: int):
         try:
             from advisor import Advisor
             from checkin_flow import prepare_daily, prepare_weekly
@@ -560,17 +579,17 @@ class CaptureApp:
             key = (cfg.get("anthropic_api_key") or "").strip() or os.environ.get("ANTHROPIC_API_KEY")
             advisor = Advisor(key, cfg.get("daily_model", "claude-haiku-5-5"),
                               cfg.get("weekly_model", "claude-sonnet-5-5"))
-            index = SafeIndex(EchoIndex(APP_DIR / "echo_index.npz", FastEmbedder()))
-            threshold = float(cfg.get("echo_threshold", 0.75))
+            index = SafeIndex(EchoIndex(APP_DIR / "echo_index.npz", FastEmbedder(cache_dir=APP_DIR / "models")))
+            threshold = config_float(cfg, "echo_threshold", 0.75)
             today = datetime.now().astimezone().date()
             prepare = prepare_weekly if kind == "weekly" else prepare_daily
             plan = prepare(self.vault, today, index, advisor, threshold)
             del index  # frees the embedding model; it isn't needed while answering
             gc.collect()
-            self.events.put(("checkin_ready", (kind, forced, plan, advisor)))
+            self.events.put(("checkin_ready", (kind, forced, plan, advisor, token)))
         except Exception as exc:
             logging.exception("Could not prepare the check-in")
-            self.events.put(("checkin_failed", f"Could not prepare the check-in: {exc}"))
+            self.events.put(("checkin_failed", (kind, token, f"Could not prepare the check-in: {exc}")))
 
     def _close_preparing(self):
         if self.preparing is not None:
@@ -580,15 +599,21 @@ class CaptureApp:
                 pass
             self.preparing = None
 
-    def on_checkin_failed(self, message: str):
+    def on_checkin_failed(self, kind: str, token: int, message: str):
+        # Wait an hour before the scheduler tries this check-in again, instead of every 30 s.
+        self.retry.fail(kind, datetime.now().astimezone())
+        if token != self.prep_token:
+            return  # cancelled
         self._close_preparing()
         self.show()
-        self.set_status(message, error=True)
+        self.set_status(message + " Will try again in an hour.", error=True)
 
-    def on_checkin_ready(self, kind: str, forced: bool, plan, advisor):
+    def on_checkin_ready(self, kind: str, forced: bool, plan, advisor, token: int):
         from checkin_flow import apply_daily, apply_weekly, concrete_step
         from checkin_window import CheckinWindow
 
+        if token != self.prep_token or self.preparing is None:
+            return  # cancelled while preparing
         self._close_preparing()
         today = plan.for_date
         apply = apply_weekly if kind == "weekly" else apply_daily
@@ -596,10 +621,10 @@ class CaptureApp:
         def on_done(answers):
             try:
                 apply(self.vault, plan, answers, datetime.now().astimezone())
+                return True
             except Exception:
                 logging.exception("Could not save the check-in")
-                self.show()
-                self.set_status("Could not save the check-in; see idea_capture.log", error=True)
+                return False  # the window stays open with the answers in it
 
         def on_snooze():
             self.snooze.snooze(kind, datetime.now().astimezone())

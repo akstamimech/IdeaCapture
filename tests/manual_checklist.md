@@ -1,0 +1,30 @@
+# Manual checklist (Windows)
+
+Run after `install.bat`. Tick each line.
+
+## Check-in window
+
+- [ ] A forced check-in stays on top of other windows.
+- [ ] The close button and Esc do nothing except show "Answer to close…".
+- [ ] "Snooze 1 hour" appears on a forced check-in, closes it, and it reopens about an hour later.
+- [ ] After one snooze, the reopened check-in has no Snooze button.
+- [ ] An on-demand check-in has a Close button and no Snooze button; closing saves nothing.
+- [ ] Screens with nothing to show are skipped (first run shows only "Your next one thing").
+- [ ] Finish without answering "Did you?" jumps back to that question with a message.
+- [ ] Finish without a next one thing jumps to that screen with a message.
+- [ ] "Make it concrete" fills the step box within a few seconds, and the step stays editable.
+- [ ] Without an API key, "Make it concrete" leaves the typed step as is, and the check-in still finishes.
+- [ ] Reopening today's check-in on demand shows today's answers filled in.
+- [ ] Radio buttons, cards and text look right on a high-DPI screen.
+
+## App wiring
+
+- [ ] At 18:00 on a weekday the daily check-in opens by itself.
+- [ ] With the PC asleep at 18:00, the check-in opens on wake or login the same evening.
+- [ ] Saturday: no check-in. Sunday 18:00: the weekly review opens instead.
+- [ ] Win+Alt+C opens a check-in at any time, unforced.
+- [ ] The tray menu's "Check in now" does the same.
+- [ ] Tray "Quit" still works while a forced check-in is open.
+- [ ] Ctrl+P in the capture popup shows "Personal" and saves into `personal/thoughts`.
+- [ ] A personal thought shows up at the end of that day's check-in, and "Share" moves it to `thoughts/`.
+- [ ] `RUN_SLOW=1 .venv\Scripts\python -m pytest tests/test_echoes.py -k multilingual` passes.

@@ -1,0 +1,181 @@
+"""Check-in window tests on real Tk. Need a display: run with `xvfb-run python -m pytest` on Linux."""
+import os
+import time
+from datetime import date, datetime
+from pathlib import Path
+
+import pytest
+
+tk = pytest.importorskip("tkinter")
+if os.name != "nt" and not os.environ.get("DISPLAY"):
+    pytest.skip("no display", allow_module_level=True)
+
+from advisor import Conflict  # noqa: E402
+from checkin_flow import DailyPlan, EchoItem, WeeklyPlan  # noqa: E402
+from checkin_window import CheckinWindow  # noqa: E402
+from checkins import Commitment, DailyRecord  # noqa: E402
+from conftest import TZ  # noqa: E402
+from vault import Thought  # noqa: E402
+
+TODAY = date(2026, 12, 15)
+
+
+def thought(tid, text, status="open"):
+    return Thought(tid, Path(f"/x/{tid}.md"), datetime(2026, 12, 15, 12, tzinfo=TZ), text,
+                   {"id": tid, "status": status})
+
+
+def empty_daily(**kw):
+    base = dict(for_date=TODAY, commitment=None, candidates=[], echoes=[], conflicts=[], personal=[], existing=None)
+    base.update(kw)
+    return DailyPlan(**base)
+
+
+def full_daily():
+    e = thought("e1", "learn dutch", status="let_go")
+    e.meta["status_changed"] = "2026-12-01"
+    return empty_daily(
+        commitment=Commitment("spike", "Run the spike prompt", "g1", date(2026, 12, 14)),
+        candidates=[thought("g1", "geometric control", "started")],
+        echoes=[EchoItem(thought("t1", "dutch lessons"), [(e, 0.9)], {"e1": "2026-12-01"})],
+        conflicts=[Conflict("t2", "thought:o1", "stay at the job", "Lean towards the new one.", "leave the job")],
+        personal=[thought("p1", "private note")],
+    )
+
+
+@pytest.fixture
+def root():
+    r = tk.Tk()
+    r.withdraw()
+    yield r
+    r.destroy()
+
+
+def make(root, plan, forced=True, can_snooze=True, make_step=lambda text, tid: f"CONCRETE: {text}"):
+    got = {"done": [], "snoozed": 0}
+    w = CheckinWindow(root, plan, forced=forced, can_snooze=can_snooze,
+                      on_done=got["done"].append, on_snooze=lambda: got.__setitem__("snoozed", got["snoozed"] + 1),
+                      make_step=make_step)
+    root.update()
+    return w, got
+
+
+def test_screens_for_empty_daily_plan(root):
+    w, _ = make(root, empty_daily())
+    assert w.screens == ["next"]
+
+
+def test_screens_for_full_daily_plan(root):
+    w, _ = make(root, full_daily())
+    assert w.screens == ["yesterday", "decisions", "next", "personal"]
+
+
+def test_weekly_screens_include_direction_and_stalled(root):
+    plan = WeeklyPlan("2026-W51", date(2026, 12, 20), None, "Feeds autonomy.", [], [],
+                      [thought("s1", "old start", "started")], [], [], None)
+    w, _ = make(root, plan)
+    assert w.screens == ["direction", "stalled", "next"]
+
+
+def test_finish_requires_result_and_next(root):
+    w, got = make(root, full_daily())
+    assert w.finish() is False and got["done"] == []
+    assert "Did you" in w.message.cget("text")
+    w.result_var.set("partly")
+    assert w.finish() is False and "next one thing" in w.message.cget("text")
+    w.next_var.set("Book a Dutch lesson")
+    assert w.finish() is True
+    a = got["done"][0]
+    assert a.result == "partly" and a.next_text == "Book a Dutch lesson" and a.next_step == "Book a Dutch lesson"
+
+
+def test_answers_collect_every_decision(root):
+    w, got = make(root, full_daily())
+    w.result_var.set("yes")
+    w.idea_done_var.set(True)
+    w.echo_vars["t1"].set("start")
+    w.conflict_vars[("t2", "thought:o1")].set("both")
+    w.conflict_notes[("t2", "thought:o1")].set("Part-time")
+    w.personal_vars["p1"].set("share")
+    w.pick_candidate("g1")
+    assert w.next_var.get() == "geometric control"
+    assert w.finish() is True
+    a = got["done"][0]
+    assert a.idea_done is True and a.echo == {"t1": "start"} and a.next_thought_id == "g1"
+    assert a.conflict == {("t2", "thought:o1"): ("both", "Part-time")} and a.personal == {"p1": "share"}
+
+
+def test_defaults_are_later_defer_keep(root):
+    w, got = make(root, full_daily())
+    w.result_var.set("no")
+    w.next_var.set("x")
+    w.finish()
+    a = got["done"][0]
+    assert a.echo == {"t1": "later"} and a.conflict == {("t2", "thought:o1"): ("defer", "")}
+    assert a.personal == {"p1": "keep"}
+
+
+def test_forced_window_ignores_close(root):
+    w, got = make(root, empty_daily(), forced=True)
+    w.close_request()
+    root.update()
+    assert w.winfo_exists() and "Answer" in w.message.cget("text")
+
+
+def test_unforced_window_closes_without_saving(root):
+    w, got = make(root, empty_daily(), forced=False)
+    w.close_request()
+    root.update()
+    assert got["done"] == []
+    assert not w.winfo_exists()
+
+
+def test_snooze_button_only_when_allowed(root):
+    w, got = make(root, empty_daily(), forced=True, can_snooze=True)
+    assert w.snooze_button is not None
+    w.snooze_button.invoke()
+    root.update()
+    assert got["snoozed"] == 1 and not w.winfo_exists()
+    w2, _ = make(root, empty_daily(), forced=True, can_snooze=False)
+    assert w2.snooze_button is None
+    w3, _ = make(root, empty_daily(), forced=False, can_snooze=True)
+    assert w3.snooze_button is None
+
+
+def test_make_concrete_fills_step(root):
+    w, got = make(root, empty_daily())
+    w.next_var.set("Book a Dutch lesson")
+    w.make_concrete()
+    deadline = time.time() + 5
+    while time.time() < deadline and w.get_step() != "CONCRETE: Book a Dutch lesson":
+        root.update()
+        time.sleep(0.02)
+    assert w.get_step() == "CONCRETE: Book a Dutch lesson"
+    w.finish()
+    assert got["done"][0].next_step == "CONCRETE: Book a Dutch lesson"
+
+
+def test_existing_record_prefills(root):
+    existing = DailyRecord(TODAY, datetime(2026, 12, 15, 18, 10, tzinfo=TZ),
+                           {"commitment": {}, "result": "partly", "note": "half", "idea_done": False},
+                           Commitment("Book lesson", "Book Thursday 19:00", None, TODAY), [])
+    plan = full_daily()
+    plan.existing = existing
+    w, _ = make(root, plan, forced=False)
+    assert (w.result_var.get(), w.note_var.get(), w.next_var.get(), w.get_step()) == (
+        "partly", "half", "Book lesson", "Book Thursday 19:00")
+
+
+def test_navigation_moves_between_screens(root):
+    w, _ = make(root, full_daily())
+    assert w.current == "yesterday"
+    w.go(1)
+    assert w.current == "decisions"
+    w.go(1)
+    w.go(1)
+    assert w.current == "personal"
+    w.go(-1)
+    assert w.current == "next"
+    w.go(1)
+    w.go(1)  # Next on the last screen is Finish; unanswered, it jumps to the missing answer
+    assert w.current == "yesterday" and "Did you" in w.message.cget("text")

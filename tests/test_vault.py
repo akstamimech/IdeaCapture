@@ -1,0 +1,119 @@
+from datetime import date
+
+import numpy as np
+import pytest
+import yaml
+
+from vault import (
+    find_thought,
+    iter_thoughts,
+    load_thought,
+    save_thought,
+    share_thought,
+    slugify,
+    update_thought,
+)
+
+
+def test_save_shared_thought_has_schema2_header(vault, now):
+    t = load_thought(save_thought(vault, "Drone tag idea", now=now))
+    assert t.path.parent == vault / "thoughts" / "2026" / "12"
+    assert t.status == "open" and not t.private
+    assert t.meta["schema"] == 2 and t.text == "Drone tag idea"
+
+
+def test_save_private_goes_to_personal(vault, now):
+    t = load_thought(save_thought(vault, "secret", private=True, now=now))
+    assert t.path.parent == vault / "personal" / "thoughts" / "2026" / "12"
+    assert t.private and t.meta["private"] is True
+
+
+def test_iter_thoughts_never_mixes_shared_and_personal(vault, now):
+    save_thought(vault, "shared", now=now)
+    save_thought(vault, "mine", private=True, now=now)
+    assert [t.text for t in iter_thoughts(vault)] == ["shared"]
+    assert [t.text for t in iter_thoughts(vault, private=True)] == ["mine"]
+
+
+def test_schema1_file_loads_as_open(vault):
+    p = vault / "thoughts" / "2026" / "12" / "2026-12-15_224233_old.md"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(
+        '---\nid: "abc"\ncreated: "2026-12-15T22:42:33+01:00"\nsource: "text"\ntags: []\nschema: 1\n---\n\nOld idea\n',
+        encoding="utf-8",
+    )
+    t = load_thought(p)
+    assert (t.id, t.status, t.private, t.text) == ("abc", "open", False, "Old idea")
+    assert t.day == date(2026, 12, 15)
+
+
+def test_update_status_sets_status_changed(vault, now):
+    t = load_thought(save_thought(vault, "x", now=now))
+    t2 = update_thought(t, today=date(2026, 12, 16), status="started")
+    assert load_thought(t.path).meta["status_changed"] == "2026-12-16"
+    assert t2.status == "started"
+
+
+def test_update_rejects_unknown_status(vault, now):
+    t = load_thought(save_thought(vault, "x", now=now))
+    with pytest.raises(ValueError):
+        update_thought(t, today=now.date(), status="maybe")
+
+
+def test_share_moves_file_and_audio_and_drops_private(vault, now):
+    audio = np.zeros(16000, dtype="float32")
+    t = load_thought(
+        save_thought(vault, "mine", private=True, source="voice", audio=audio, model="small", now=now)
+    )
+    assert t.meta["audio"].startswith("personal/audio/")
+    s = share_thought(vault, t)
+    assert not t.path.exists() and s.path.parent == vault / "thoughts" / "2026" / "12"
+    assert "private" not in s.meta and (vault / s.meta["audio"]).exists()
+    assert s.meta["audio"].startswith("audio/")
+    assert not (vault / t.meta["audio"]).exists()
+
+
+def test_iter_thoughts_skips_malformed_files(vault, now):
+    save_thought(vault, "good", now=now)
+    d = vault / "thoughts" / "2026" / "12"
+    (d / "empty.md").write_text("", encoding="utf-8")
+    (d / "broken.md").write_text("---\nid: [unclosed\n---\n\nx", encoding="utf-8")
+    assert [t.text for t in iter_thoughts(vault)] == ["good"]
+
+
+def test_hindi_thought_round_trip(vault, now):
+    text = "ड्रोन को पकड़ने वाला खेल"
+    p = save_thought(vault, text, now=now)
+    assert p.name.endswith("_idea.md")
+    t = update_thought(load_thought(p), today=now.date(), status="started")
+    assert load_thought(p).text == text and t.status == "started"
+
+
+def test_slugify():
+    assert slugify("Drone tag, but with LED trails & café vibes: what if?!") == "drone-tag-but-with-led-trails"
+    assert slugify("!!!") == "idea"
+
+
+def test_filename_collision_gets_suffix(vault, now):
+    p1 = save_thought(vault, "Same words", now=now)
+    p2 = save_thought(vault, "Same words", now=now)
+    assert p1 != p2 and p2.stem.endswith("-2")
+
+
+def test_voice_thought_records_raw_transcript_when_edited(vault, now):
+    audio = np.zeros(32000, dtype="float32")
+    t = load_thought(
+        save_thought(vault, "Edited text", source="voice", audio=audio, transcript="Raw text",
+                     language="en", model="small", now=now)
+    )
+    assert t.meta["edited_after_transcription"] is True
+    assert t.meta["raw_transcript"] == "Raw text"
+    assert t.meta["audio_seconds"] == 2.0 and (vault / t.meta["audio"]).exists()
+
+
+def test_header_is_valid_yaml_and_ids_found(vault, now):
+    p = save_thought(vault, "Find me", now=now)
+    header = p.read_text(encoding="utf-8").split("---\n")[1]
+    meta = yaml.safe_load(header)
+    assert find_thought(vault, meta["id"]).text == "Find me"
+    assert find_thought(vault, "missing") is None

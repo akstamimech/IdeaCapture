@@ -14,27 +14,21 @@ import gc
 import json
 import logging
 import os
-import platform
 import queue
 import re
 import socket
 import sys
 import threading
 import time
-import unicodedata
-import uuid
-import wave
-from datetime import datetime, timezone
 from pathlib import Path
 
+from vault import APP_VERSION, SAMPLE_RATE, ensure_vault, save_thought
+
 APP_NAME = "Idea Capture"
-APP_VERSION = "0.2.0"
-SCHEMA_VERSION = 1
 APP_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = APP_DIR / "config.json"
 LOG_PATH = APP_DIR / "idea_capture.log"
 INSTANCE_PORT = 48213
-SAMPLE_RATE = 16000
 
 DEFAULT_CONFIG = {
     # Leave empty to use "Idea Vault" inside your personal OneDrive.
@@ -53,48 +47,6 @@ DEFAULT_CONFIG = {
     # Show an icon in the system tray (bottom right) while the app is running.
     "tray_icon": True,
 }
-
-VAULT_README = """# Idea Vault
-
-Every thought captured with Idea Capture lives here as one Markdown file.
-
-## Folders
-
-- `thoughts/YYYY/MM/` holds one `.md` file per thought, named
-  `YYYY-MM-DD_HHMMSS_first-few-words.md`.
-- `audio/YYYY/MM/` holds the original recording of a voice thought, with the same
-  name as its thought file.
-- `vault.json` records the schema version of this vault.
-
-Folders are by date on purpose: themes are meant to emerge from the ideas themselves
-(clustering, embeddings), not from filing decisions made at capture time.
-
-## Thought file format
-
-Each file starts with a YAML header between `---` lines, then the thought as plain text.
-
-| Field | Meaning |
-| --- | --- |
-| id | Unique id of the thought |
-| created | Local date and time with UTC offset (ISO 8601) |
-| created_utc | The same moment in UTC |
-| timezone | Local time zone name at capture |
-| device | Name of the computer it was captured on |
-| os | Operating system |
-| source | `text` or `voice` |
-| audio | Path of the recording, relative to the vault (voice only) |
-| audio_seconds | Length of the recording (voice only) |
-| transcriber | Speech-to-text model used (voice only) |
-| language | Language detected in the recording (voice only) |
-| edited_after_transcription | Whether the transcript was changed before saving (voice only) |
-| raw_transcript | The unedited transcript, when it was edited (voice only) |
-| tags | Free tags, empty at capture |
-| app | App and version that wrote the file |
-| schema | Version of this format |
-
-The files open as-is in Obsidian and any text editor.
-"""
-
 
 # ---------------------------------------------------------------------------
 # Config and vault location
@@ -128,134 +80,6 @@ def resolve_vault(cfg: dict) -> tuple[Path, str]:
         Path.home() / "Idea Vault",
         "Personal OneDrive not found, saving on this PC. Set vault_path in config.json.",
     )
-
-
-def ensure_vault(root: Path) -> None:
-    (root / "thoughts").mkdir(parents=True, exist_ok=True)
-    (root / "audio").mkdir(exist_ok=True)
-    readme = root / "README.md"
-    if not readme.exists():
-        readme.write_text(VAULT_README, encoding="utf-8")
-    meta = root / "vault.json"
-    if not meta.exists():
-        meta.write_text(
-            json.dumps(
-                {
-                    "schema_version": SCHEMA_VERSION,
-                    "created": datetime.now().astimezone().isoformat(timespec="seconds"),
-                },
-                indent=2,
-            ),
-            encoding="utf-8",
-        )
-
-
-# ---------------------------------------------------------------------------
-# Writing thoughts
-# ---------------------------------------------------------------------------
-
-def slugify(text: str, max_words: int = 6, max_len: int = 48) -> str:
-    ascii_text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
-    words = re.findall(r"[a-z0-9]+", ascii_text.lower())[:max_words]
-    slug = "-".join(words)[:max_len].strip("-")
-    return slug or "idea"
-
-
-def yaml_value(value) -> str:
-    if value is None:
-        return "null"
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if isinstance(value, (int, float)):
-        return str(value)
-    if isinstance(value, list):
-        return "[" + ", ".join(json.dumps(str(v), ensure_ascii=False) for v in value) + "]"
-    # A JSON string is also a valid YAML string, quotes and newlines escaped.
-    return json.dumps(str(value), ensure_ascii=False)
-
-
-def write_wav(path: Path, audio) -> None:
-    import numpy as np
-
-    pcm = (np.clip(audio, -1.0, 1.0) * 32767).astype("<i2")
-    with wave.open(str(path), "wb") as w:
-        w.setnchannels(1)
-        w.setsampwidth(2)
-        w.setframerate(SAMPLE_RATE)
-        w.writeframes(pcm.tobytes())
-
-
-def save_thought(
-    root: Path,
-    text: str,
-    *,
-    source: str = "text",
-    audio=None,
-    transcript: str | None = None,
-    language: str | None = None,
-    model: str | None = None,
-    keep_audio: bool = True,
-    now: datetime | None = None,
-) -> Path:
-    now = now or datetime.now().astimezone()
-    text = text.strip()
-    rel_dir = Path(f"{now:%Y}") / f"{now:%m}"
-    thought_dir = root / "thoughts" / rel_dir
-    thought_dir.mkdir(parents=True, exist_ok=True)
-
-    stem = f"{now:%Y-%m-%d_%H%M%S}_{slugify(text)}"
-    path = thought_dir / f"{stem}.md"
-    n = 2
-    while path.exists():
-        path = thought_dir / f"{stem}-{n}.md"
-        n += 1
-
-    fields: dict = {
-        "id": str(uuid.uuid4()),
-        "created": now.isoformat(timespec="seconds"),
-        "created_utc": now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "timezone": now.tzname(),
-        "device": socket.gethostname(),
-        "os": f"{platform.system()} {platform.release()}",
-        "source": source,
-    }
-
-    if source == "voice":
-        audio_rel = None
-        seconds = None
-        if audio is not None:
-            seconds = round(len(audio) / SAMPLE_RATE, 1)
-            if keep_audio:
-                audio_dir = root / "audio" / rel_dir
-                audio_dir.mkdir(parents=True, exist_ok=True)
-                audio_path = audio_dir / f"{path.stem}.wav"
-                write_wav(audio_path, audio)
-                audio_rel = audio_path.relative_to(root).as_posix()
-        edited = transcript is not None and transcript.strip() != text
-        fields.update(
-            {
-                "audio": audio_rel,
-                "audio_seconds": seconds,
-                "transcriber": f"faster-whisper {model}" if model else None,
-                "language": language,
-                "edited_after_transcription": edited,
-            }
-        )
-        if edited:
-            fields["raw_transcript"] = (transcript or "").strip()
-
-    fields["tags"] = []
-    fields["app"] = f"idea-capture {APP_VERSION}"
-    fields["schema"] = SCHEMA_VERSION
-
-    header = "".join(f"{key}: {yaml_value(value)}\n" for key, value in fields.items())
-    content = f"---\n{header}---\n\n{text}\n"
-
-    # Write to a temporary name first so OneDrive never syncs a half-written file.
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(content, encoding="utf-8")
-    os.replace(tmp, path)
-    return path
 
 
 # ---------------------------------------------------------------------------
@@ -530,6 +354,7 @@ class CaptureApp:
         self.transcriber = Transcriber(cfg["whisper_model"], cfg["whisper_language"])
         self.pending_voice = None
         self.transcribing = False
+        self.private = False
 
         self.root = root = tk.Tk()
         root.title(APP_NAME)
@@ -724,6 +549,7 @@ class CaptureApp:
                 self.vault,
                 text,
                 source="voice" if pv else "text",
+                private=self.private,
                 audio=pv["audio"] if pv else None,
                 transcript=pv["transcript"] if pv else None,
                 language=pv["language"] if pv else None,

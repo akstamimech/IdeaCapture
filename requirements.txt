@@ -3,3 +3,4 @@ sounddevice
 faster-whisper
 pystray
 pillow
+pyyaml

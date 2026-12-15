@@ -128,3 +128,32 @@ class EchoIndex:
 
     def echoes(self, thought: Thought, threshold: float, before: date) -> list[tuple[str, float]]:
         return [(i, s) for i, s in self.nearest(thought, 5, before) if s >= threshold]
+
+
+class SafeIndex:
+    """Wraps an EchoIndex so a failing model (offline first run, broken cache) never stops a
+    check-in: it switches itself off and finds no echoes. Privacy errors still propagate."""
+
+    def __init__(self, index: EchoIndex):
+        self.index = index
+        self.disabled = False
+
+    def sync(self, thoughts: Iterable[Thought]) -> None:
+        items = guard_private(thoughts)
+        if self.disabled:
+            return
+        try:
+            self.index.sync(items)
+        except PrivacyError:
+            raise
+        except Exception:
+            logging.exception("Echo index unavailable; continuing without echoes")
+            self.disabled = True
+
+    def nearest(self, thought: Thought, k: int, before: date) -> list[tuple[str, float]]:
+        guard_private([thought])
+        return [] if self.disabled else self.index.nearest(thought, k, before)
+
+    def echoes(self, thought: Thought, threshold: float, before: date) -> list[tuple[str, float]]:
+        guard_private([thought])
+        return [] if self.disabled else self.index.echoes(thought, threshold, before)

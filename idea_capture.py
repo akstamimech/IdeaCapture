@@ -6,6 +6,8 @@ input type and so on) in a dated folder tree inside your personal OneDrive:
     Idea Vault/
         thoughts/2026/12/2026-12-15_224233_drone-tag-with-light-trails.md
         audio/2026/12/2026-12-15_224233_drone-tag-with-light-trails.wav
+
+It also runs the daily check-in and weekly review (see checkin_flow and checkin_window).
 """
 from __future__ import annotations
 
@@ -20,9 +22,10 @@ import socket
 import sys
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 
-from vault import APP_VERSION, SAMPLE_RATE, ensure_vault, save_thought
+from vault import APP_VERSION, SAMPLE_RATE, ensure_vault, save_thought  # noqa: F401
 
 APP_NAME = "Idea Capture"
 APP_DIR = Path(__file__).resolve().parent
@@ -34,7 +37,8 @@ DEFAULT_CONFIG = {
     # Leave empty to use "Idea Vault" inside your personal OneDrive.
     "vault_path": "",
     # Modifiers: ctrl, alt, shift, win. Keys: a letter, a digit, space or F1-F24.
-    "hotkey": "ctrl+alt+i",
+    # Avoid ctrl+alt: on many keyboard layouts it is AltGr and gets swallowed.
+    "hotkey": "win+alt+i",
     # tiny, base, small, medium, large-v3. Bigger is more accurate but slower.
     "whisper_model": "small",
     # Empty means detect the language automatically, or set e.g. "en" or "nl".
@@ -46,6 +50,18 @@ DEFAULT_CONFIG = {
     "unload_voice_model_after_minutes": 10,
     # Show an icon in the system tray (bottom right) while the app is running.
     "tray_icon": True,
+    # Check-ins: daily on these days at this time, weekly review on weekly_day instead.
+    "checkin_time": "18:00",
+    "checkin_days": ["mon", "tue", "wed", "thu", "fri"],
+    "weekly_day": "sun",
+    # Opens a check-in at any time.
+    "checkin_hotkey": "win+alt+c",
+    # Paste your Anthropic API key here. Stays on this PC; never written to the vault.
+    "anthropic_api_key": "",
+    "daily_model": "claude-haiku-5-5",
+    "weekly_model": "claude-sonnet-5-5",
+    # How alike two ideas must be (0 to 1) to count as the same idea coming back.
+    "echo_threshold": 0.75,
 }
 
 # ---------------------------------------------------------------------------
@@ -53,17 +69,22 @@ DEFAULT_CONFIG = {
 # ---------------------------------------------------------------------------
 
 def load_config() -> dict:
+    """Defaults overlaid with config.json; settings added in newer versions are written
+    into the file (keeping every value already there) so they can be found and edited."""
     cfg = dict(DEFAULT_CONFIG)
+    user: dict | None = {}
     if CONFIG_PATH.exists():
         try:
-            cfg.update(json.loads(CONFIG_PATH.read_text(encoding="utf-8")))
+            user = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+            cfg.update(user)
         except (OSError, ValueError):
             logging.exception("Could not read config.json, using defaults")
-    else:
+            user = None  # unreadable: leave the file alone
+    if user is not None and any(k not in user for k in DEFAULT_CONFIG):
         try:
-            CONFIG_PATH.write_text(json.dumps(DEFAULT_CONFIG, indent=2), encoding="utf-8")
+            CONFIG_PATH.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
         except OSError:
-            logging.exception("Could not write default config.json")
+            logging.exception("Could not write config.json")
     return cfg
 
 
@@ -107,19 +128,36 @@ def parse_hotkey(spec: str) -> tuple[int, int]:
     return mods, vk
 
 
-def hotkey_loop(mods: int, vk: int, on_press, on_error) -> None:
+def hotkey_bindings(cfg: dict, show, checkin) -> tuple[list[tuple[int, int, object]], list[str]]:
+    """(mods, vk, callback) for the capture and check-in hotkeys, plus messages for bad ones."""
+    bindings, errors = [], []
+    for key, callback in (("hotkey", show), ("checkin_hotkey", checkin)):
+        try:
+            mods, vk = parse_hotkey(str(cfg.get(key, "")))
+            bindings.append((mods, vk, callback))
+        except ValueError as exc:
+            errors.append(f"{key} in config.json: {exc}")
+    return bindings, errors
+
+
+def hotkey_loop(bindings: list[tuple[int, int, object]], labels: list[str], on_error) -> None:
     import ctypes.wintypes
 
     user32 = ctypes.windll.user32
     mod_norepeat = 0x4000
     wm_hotkey = 0x0312
-    if not user32.RegisterHotKey(None, 1, mods | mod_norepeat, vk):
-        on_error("That hotkey is taken by another app. Change it in config.json.")
+    callbacks = {}
+    for n, ((mods, vk, callback), label) in enumerate(zip(bindings, labels), start=1):
+        if user32.RegisterHotKey(None, n, mods | mod_norepeat, vk):
+            callbacks[n] = callback
+        else:
+            on_error(f"{label} is taken by another app. Change it in config.json.")
+    if not callbacks:
         return
     msg = ctypes.wintypes.MSG()
     while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-        if msg.message == wm_hotkey:
-            on_press()
+        if msg.message == wm_hotkey and msg.wParam in callbacks:
+            callbacks[msg.wParam]()
 
 
 def force_foreground(root) -> None:
@@ -296,7 +334,7 @@ def hotkey_label(spec: str) -> str:
     return "+".join(p.upper() if len(p) == 1 else p.capitalize() for p in spec.split("+"))
 
 
-def start_tray(events: queue.Queue, hotkey: str):
+def start_tray(events: queue.Queue, hotkey: str, checkin_hotkey: str):
     try:
         import pystray
         from PIL import Image, ImageDraw
@@ -315,6 +353,10 @@ def start_tray(events: queue.Queue, hotkey: str):
             f"New idea ({hotkey_label(hotkey)})",
             lambda icon, item: events.put(("show", None)),
             default=True,
+        ),
+        pystray.MenuItem(
+            f"Check in now ({hotkey_label(checkin_hotkey)})",
+            lambda icon, item: events.put(("checkin_now", None)),
         ),
         pystray.MenuItem("Open vault folder", lambda icon, item: events.put(("open_vault", None))),
         pystray.MenuItem("Quit", lambda icon, item: events.put(("quit", None))),
@@ -365,9 +407,13 @@ class CaptureApp:
 
         frame = tk.Frame(root, bg=BG, padx=18, pady=14)
         frame.pack(fill="both", expand=True)
+        title_row = tk.Frame(frame, bg=BG)
+        title_row.pack(fill="x")
         tk.Label(
-            frame, text="What's the idea?", bg=BG, fg=INK, font=("Segoe UI", 12, "bold")
-        ).pack(anchor="w")
+            title_row, text="What's the idea?", bg=BG, fg=INK, font=("Segoe UI", 12, "bold")
+        ).pack(side="left")
+        self.private_label = tk.Label(title_row, text="", bg=BG, fg="#7048e8", font=("Segoe UI", 9, "bold"))
+        self.private_label.pack(side="right")
 
         self.text = tk.Text(
             frame, width=62, height=6, wrap="word", font=("Segoe UI", 11), undo=True,
@@ -398,13 +444,24 @@ class CaptureApp:
         self.text.bind("<Control-r>", self.toggle_record)
         self.text.bind("<Control-R>", self.toggle_record)
         self.text.bind("<Control-Shift-Q>", lambda e: self.quit())
+        self.text.bind("<Control-p>", self.toggle_private)
+        self.text.bind("<Control-P>", self.toggle_private)
         root.bind("<Escape>", lambda e: self.hide())
 
-        self.tray = start_tray(events, cfg["hotkey"]) if cfg.get("tray_icon", True) else None
+        self.tray = (start_tray(events, cfg["hotkey"], cfg["checkin_hotkey"])
+                     if cfg.get("tray_icon", True) else None)
+
+        from scheduler import Snooze, schedule_from_config
+
+        self.schedule = schedule_from_config(cfg)
+        self.snooze = Snooze()
+        self.checkin_window = None
+        self.preparing = None  # the "Preparing…" window while a check-in is being prepared
 
         root.withdraw()
         root.after(100, self.poll)
         root.after(60_000, self.idle_check)
+        root.after(5_000, self.tick)  # soon after start, so a missed check-in opens at login
 
     # -- event pump: other threads only talk to Tk through the queue --------
     def poll(self):
@@ -419,6 +476,12 @@ class CaptureApp:
                 elif kind == "open_vault":
                     if sys.platform == "win32":
                         os.startfile(self.vault)
+                elif kind == "checkin_now":
+                    self.checkin_now()
+                elif kind == "checkin_ready":
+                    self.on_checkin_ready(*payload)
+                elif kind == "checkin_failed":
+                    self.on_checkin_failed(payload)
                 elif kind == "transcribed":
                     self.on_transcribed(payload)
                 elif kind == "status":
@@ -439,6 +502,120 @@ class CaptureApp:
 
     def set_status(self, message: str, error: bool = False):
         self.status.config(text=message, fg="#c92a2a" if error else QUIET)
+
+    def toggle_private(self, event=None):
+        self.private = not self.private
+        self.private_label.config(text="Personal: not shared with Claude" if self.private else "")
+        return "break"
+
+    # -- check-ins ------------------------------------------------------------
+    def tick(self):
+        """Every 30 s: open a due check-in, forced, unless one is open or snoozed."""
+        try:
+            from checkins import is_done
+            from scheduler import due_kind
+
+            now = datetime.now().astimezone()
+            if self.checkin_window is None and self.preparing is None and not self.snooze.is_snoozed(now):
+                kind = due_kind(now, self.schedule, lambda k, d: is_done(self.vault, k, d))
+                if kind:
+                    self.start_checkin(kind, forced=True)
+        except Exception:
+            logging.exception("Check-in tick failed")
+        self.root.after(30_000, self.tick)
+
+    def checkin_now(self):
+        if self.checkin_window is not None and self.checkin_window.winfo_exists():
+            self.checkin_window.lift()
+            force_foreground(self.checkin_window)
+            return
+        if self.preparing is not None:
+            return
+        today = datetime.now().astimezone().date()
+        kind = "weekly" if today.weekday() == self.schedule.weekly_day else "daily"
+        self.start_checkin(kind, forced=False)
+
+    def start_checkin(self, kind: str, forced: bool):
+        tk = self.tk
+        win = tk.Toplevel(self.root)
+        win.title("Check-in")
+        win.configure(bg=BG)
+        win.attributes("-topmost", True)
+        win.protocol("WM_DELETE_WINDOW", lambda: None)
+        tk.Label(win, text="Preparing your check-in…", bg=BG, fg=INK, font=("Segoe UI", 11),
+                 padx=28, pady=20).pack()
+        win.update_idletasks()
+        x = (win.winfo_screenwidth() - win.winfo_reqwidth()) // 2
+        win.geometry(f"+{x}+{win.winfo_screenheight() // 3}")
+        self.preparing = win
+        threading.Thread(target=self._prepare_worker, args=(kind, forced), daemon=True).start()
+
+    def _prepare_worker(self, kind: str, forced: bool):
+        try:
+            from advisor import Advisor
+            from checkin_flow import prepare_daily, prepare_weekly
+            from echoes import EchoIndex, FastEmbedder, SafeIndex
+
+            cfg = self.cfg
+            key = (cfg.get("anthropic_api_key") or "").strip() or os.environ.get("ANTHROPIC_API_KEY")
+            advisor = Advisor(key, cfg.get("daily_model", "claude-haiku-5-5"),
+                              cfg.get("weekly_model", "claude-sonnet-5-5"))
+            index = SafeIndex(EchoIndex(APP_DIR / "echo_index.npz", FastEmbedder()))
+            threshold = float(cfg.get("echo_threshold", 0.75))
+            today = datetime.now().astimezone().date()
+            prepare = prepare_weekly if kind == "weekly" else prepare_daily
+            plan = prepare(self.vault, today, index, advisor, threshold)
+            del index  # frees the embedding model; it isn't needed while answering
+            gc.collect()
+            self.events.put(("checkin_ready", (kind, forced, plan, advisor)))
+        except Exception as exc:
+            logging.exception("Could not prepare the check-in")
+            self.events.put(("checkin_failed", f"Could not prepare the check-in: {exc}"))
+
+    def _close_preparing(self):
+        if self.preparing is not None:
+            try:
+                self.preparing.destroy()
+            except Exception:
+                pass
+            self.preparing = None
+
+    def on_checkin_failed(self, message: str):
+        self._close_preparing()
+        self.show()
+        self.set_status(message, error=True)
+
+    def on_checkin_ready(self, kind: str, forced: bool, plan, advisor):
+        from checkin_flow import apply_daily, apply_weekly, concrete_step
+        from checkin_window import CheckinWindow
+
+        self._close_preparing()
+        today = plan.for_date
+        apply = apply_weekly if kind == "weekly" else apply_daily
+
+        def on_done(answers):
+            try:
+                apply(self.vault, plan, answers, datetime.now().astimezone())
+            except Exception:
+                logging.exception("Could not save the check-in")
+                self.show()
+                self.set_status("Could not save the check-in; see idea_capture.log", error=True)
+
+        def on_snooze():
+            self.snooze.snooze(kind, datetime.now().astimezone())
+
+        window = CheckinWindow(
+            self.root, plan, forced=forced, can_snooze=forced and self.snooze.can_snooze(kind, today),
+            on_done=on_done, on_snooze=on_snooze,
+            make_step=lambda text, thought_id: concrete_step(advisor, self.vault, text, thought_id),
+        )
+        window.bind("<Destroy>", lambda e: self._checkin_closed(e, window), add="+")
+        self.checkin_window = window
+        force_foreground(window)
+
+    def _checkin_closed(self, event, window):
+        if event.widget is window:
+            self.checkin_window = None
 
     def show(self):
         root = self.root
@@ -563,6 +740,8 @@ class CaptureApp:
         logging.info("Saved %s", path)
         self.text.delete("1.0", "end")
         self.pending_voice = None
+        if self.private:
+            self.toggle_private()  # personal is per thought; the next one starts shared
         self.set_status("Saved ✓")
         self.root.after(500, self.hide)
         return "break"
@@ -590,17 +769,23 @@ def main() -> None:
     cfg = load_config()
     app = CaptureApp(cfg, events)
 
-    try:
-        mods, vk = parse_hotkey(cfg["hotkey"])
-    except ValueError as exc:
-        events.put(("error", f"{exc}. Using ctrl+alt+i."))
-        mods, vk = parse_hotkey(DEFAULT_CONFIG["hotkey"])
+    bindings, errors = hotkey_bindings(
+        cfg, show=lambda: events.put(("show", None)), checkin=lambda: events.put(("checkin_now", None))
+    )
+    for message in errors:
+        events.put(("error", message))
 
-    if sys.platform == "win32":
+    if sys.platform == "win32" and bindings:
+        labels = []
+        for key in ("hotkey", "checkin_hotkey"):  # same order and filter as hotkey_bindings
+            try:
+                parse_hotkey(str(cfg.get(key, "")))
+                labels.append(hotkey_label(str(cfg[key])))
+            except ValueError:
+                pass
         threading.Thread(
             target=hotkey_loop,
-            args=(mods, vk, lambda: events.put(("show", None)),
-                  lambda message: events.put(("error", message))),
+            args=(bindings, labels, lambda message: events.put(("error", message))),
             daemon=True,
         ).start()
 

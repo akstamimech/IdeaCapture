@@ -1,58 +1,92 @@
 # Idea Capture
 
-Press **Ctrl+Alt+I** anywhere, type or say an idea, press **Enter**. It is saved as one
+Press **Win+Alt+I** anywhere, type or say an idea, press **Enter**. It is saved as one
 Markdown file in `Idea Vault` inside your personal OneDrive, so it syncs to the cloud.
+
+Every weekday evening a short check-in turns ideas that keep coming back into a decision:
+start with one small step, or let them go.
 
 ## Install
 
-1. Put this folder somewhere permanent, for example `Documents\IdeaCapture`.
+1. Put this folder somewhere permanent and local, for example `C:\Users\<you>\IdeaCapture`
+   (not inside a OneDrive-backed-up Documents folder).
 2. Double-click `install.bat`. It needs Python 3 (from python.org, or your conda Python).
 
 It creates a private Python environment here, installs the dependencies, adds a shortcut
 to your Startup folder so the app runs when you log in, and opens the popup once. Running
 `install.bat` again updates the app and restarts it.
 
+To let Claude make your next steps concrete and spot conflicting ideas, paste an Anthropic
+API key into `anthropic_api_key` in `config.json`, then restart the app. Without a key the
+check-in still works, without those two parts.
+
 ## Running in the background
 
-The app runs hidden, with no window or taskbar button, and waits for the hotkey. A small
-blue bulb in the system tray (bottom right, sometimes behind the ^ arrow) shows it is on.
-Click it for a new idea, right-click to open your vault folder or quit.
+The app runs hidden and waits for its hotkeys. A small blue bulb in the system tray
+(bottom right, sometimes behind the ^ arrow) shows it is on. Click it for a new idea,
+right-click to check in, open your vault folder or quit.
 
-While idle it uses roughly 40 to 60 MB of memory and no noticeable CPU. The voice model
-loads only when you start a voice note (loading begins as you talk) and is freed again
-after 10 idle minutes.
+While idle it uses little memory and no noticeable CPU. The voice model and the idea-matching
+model load only when needed and are freed again afterwards.
 
 If the hotkey does nothing, the app isn't running: start it from the Startup shortcut
 (Win+R, `shell:startup`, double-click `Idea Capture`) or run `install.bat` again.
 
-## Use
+## Capturing ideas
 
 | Key | Does |
 | --- | --- |
-| Ctrl+Alt+I | Open the popup from anywhere |
+| Win+Alt+I | Open the popup from anywhere |
 | Enter | Save the idea |
 | Shift+Enter | New line |
 | Ctrl+R | Start or stop a voice note; the transcript appears for you to check |
+| Ctrl+P | Mark this idea personal (shown in purple); it resets after saving |
 | Esc | Hide; a typed draft is kept for next time |
 | Ctrl+Shift+Q | Quit the app |
 
-The first voice note downloads the Whisper speech model once (about 500 MB for `small`),
-then everything runs on your PC. Nothing is sent anywhere except through OneDrive sync.
+The first voice note downloads the Whisper speech model once (about 500 MB for `small`).
+
+## Check-ins
+
+- **Daily, weekdays at 18:00, 1 to 2 minutes.** It opens by itself and stays on top until
+  answered. You can snooze it once for an hour. If your PC was off or asleep, it opens when
+  you're back that evening. It asks:
+  1. Whether you did your last one thing (yes, partly or no).
+  2. About today's ideas that echo earlier ones (start, later, let go), and ones that
+     contradict a direction you've set, with Claude's advice.
+  3. Your next one thing, which Claude can make concrete.
+  4. Today's personal thoughts: keep private, share with Claude, or let go.
+- **Weekly review, Sundays at 18:00, about 5 minutes.** One line on your direction, ideas
+  circling all week, started ideas that stalled, conflicts you left for Sunday, and every
+  personal thought still private.
+- **Anytime:** **Win+Alt+C** or "Check in now" in the tray. It closes without saving if you
+  change your mind, and reopening today's check-in lets you change your answers.
+
+The first check-in downloads a small multilingual model (about 220 MB) that matches ideas
+across English, Hindi and Dutch. It runs on your PC.
+
+## Privacy
+
+Personal thoughts live in `personal/` in the vault. The app never passes them to the
+idea-matching model or to Claude; that is enforced in code. They do sync to your personal
+OneDrive like everything else. For shared thoughts, Claude only ever receives today's ideas
+and a few related earlier ones, or one week of ideas for the weekly review, never the whole vault.
 
 ## Settings
 
-`config.json` is created next to the app on first run. Restart the app after changing it.
+`config.json` sits next to the app; new settings are added to it automatically. Restart the
+app after changing it.
 
 - `vault_path`: leave empty for `OneDrive\Idea Vault` (personal OneDrive), or set a folder.
-- `hotkey`: e.g. `ctrl+alt+i`, `ctrl+shift+space`, `win+alt+n`.
-- `whisper_model`: `base` is faster, `medium` more accurate.
-- `whisper_language`: empty to auto-detect, or `en`, `nl` and so on.
-- `keep_audio`: keep the original recording of voice notes.
-- `unload_voice_model_after_minutes`: free the voice model after this long idle; `0` keeps it.
-- `tray_icon`: `false` hides the tray icon.
-
-If the popup says personal OneDrive was not found, sign in to OneDrive with your personal
-account, or set `vault_path` to its folder.
+- `hotkey`, `checkin_hotkey`: e.g. `win+alt+i`, `ctrl+shift+space`. Avoid `ctrl+alt+…` on
+  layouts where Ctrl+Alt acts as AltGr.
+- `checkin_time`, `checkin_days`, `weekly_day`: when check-ins open.
+- `anthropic_api_key`: stays on this PC, never written to the vault. The `ANTHROPIC_API_KEY`
+  environment variable works too.
+- `daily_model`, `weekly_model`: the Claude models used.
+- `echo_threshold`: how alike two ideas must be (0 to 1) to count as one coming back.
+- `whisper_model`, `whisper_language`, `keep_audio`, `unload_voice_model_after_minutes`,
+  `tray_icon`: as before.
 
 ## Remove
 

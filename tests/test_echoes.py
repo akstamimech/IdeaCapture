@@ -111,3 +111,26 @@ def test_multilingual_model_matches_across_languages():
     assert sims[1] > sims[3] and sims[2] > sims[3]
     v2 = e.embed(["मुझे डच सीखनी है", "Ik wil Nederlands leren", "Fix the drone battery mount"])
     assert float(v2[0] @ v2[1]) > float(v2[0] @ v2[2])
+
+
+class BrokenEmbedder:
+    def embed(self, texts):
+        raise RuntimeError("model download failed")
+
+
+def test_safe_index_degrades_when_embedder_fails(tmp_path):
+    from echoes import SafeIndex
+
+    idx = SafeIndex(EchoIndex(tmp_path / "i.npz", BrokenEmbedder()))
+    t = thought("t", "dutch", TODAY)
+    idx.sync([thought("a", "dutch again", D0), t])
+    assert idx.disabled
+    assert idx.nearest(t, 5, TODAY) == [] and idx.echoes(t, 0.75, TODAY) == []
+
+
+def test_safe_index_still_refuses_private(tmp_path):
+    from echoes import SafeIndex
+
+    idx = SafeIndex(EchoIndex(tmp_path / "i.npz", BrokenEmbedder()))
+    with pytest.raises(PrivacyError):
+        idx.sync([thought("p", "dutch", D0, private=True)])

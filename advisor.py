@@ -27,6 +27,7 @@ class Conflict:
     other_ref: str
     other_text: str
     advice: str
+    new_text: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -160,15 +161,16 @@ class Advisor:
         except (ValueError, AttributeError):
             logging.warning("Unparseable conflicts reply: %r", reply[:200])
             return []
-        today_ids = {t["id"] for t in payload["today"]}
+        today_text = {t["id"]: t["text"] for t in payload["today"]}
         earlier = {e["ref"]: e["text"] for e in payload["earlier"]}
         out = []
         for item in items:
             if not isinstance(item, dict):
                 continue
             new_id, ref = str(item.get("new_id", "")), str(item.get("other_ref", ""))
-            if new_id in today_ids and ref in earlier:
-                out.append(Conflict(new_id, ref, earlier[ref], str(item.get("advice", "")).strip()))
+            if new_id in today_text and ref in earlier:
+                out.append(Conflict(new_id, ref, earlier[ref], str(item.get("advice", "")).strip(),
+                                    today_text[new_id]))
         return out
 
     def direction_line(self, thoughts: list[Thought], records: list,

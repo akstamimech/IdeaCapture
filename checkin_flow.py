@@ -168,7 +168,8 @@ def prepare_weekly(root: Path, today: date, index: EchoIndex, advisor: Advisor, 
     commitment = open_commitment(root, before=today)
     lines = last_direction_lines(root, 4, before=today)
     line_by_week = dict(lines)
-    deferred = [Conflict(d["new"], d["old"], _ref_text(d["old"], by_id, commitment, line_by_week), "")
+    deferred = [Conflict(d["new"], d["old"], _ref_text(d["old"], by_id, commitment, line_by_week), "",
+                         by_id[d["new"]].text if d["new"] in by_id else "")
                 for d in deferred_conflicts(root, start, today)]
 
     direction = None

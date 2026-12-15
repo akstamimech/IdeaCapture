@@ -201,13 +201,21 @@ def test_apply_weekly_stalled_and_deferred(vault, now):
     write_daily(vault, DailyRecord(date(2026, 12, 15), now, None, None, [
         {"kind": "conflict", "new": "n1", "old": "commitment", "decision": "defer", "note": ""}]))
     plan = prepare_weekly(vault, SUNDAY, FakeIndex(), FakeAdvisor(), 0.75)
-    assert [(c.new_id, c.other_ref) for c in plan.deferred] == [("n1", "commitment")]
+    assert [(c.new_id, c.other_ref, c.new_text) for c in plan.deferred] == [("n1", "commitment", "")]
     rec = apply_weekly(vault, plan, Answers(stalled={old.id: "let_go"}, conflict={("n1", "commitment"): ("old", "")},
                                             next_text="Plan the week"), now)
     assert load_thought(old.path).status == "let_go"
     assert {"kind": "stalled", "thought": old.id, "decision": "let_go"} in rec.decisions
     # No ideas this week, so no direction line is asked for.
     assert rec.direction is None and rec.next.text == "Plan the week"
+
+
+def test_deferred_conflict_carries_new_thought_text(vault, now):
+    new = save(vault, "leave the job", date(2026, 12, 15))
+    write_daily(vault, DailyRecord(date(2026, 12, 15), now, None, None, [
+        {"kind": "conflict", "new": new.id, "old": "commitment", "decision": "defer", "note": ""}]))
+    plan = prepare_weekly(vault, SUNDAY, FakeIndex(), FakeAdvisor(), 0.75)
+    assert plan.deferred[0].new_text == "leave the job"
 
 
 def test_concrete_step_falls_back_to_text(vault):

@@ -83,14 +83,14 @@ def test_find_conflicts_parses_json_and_drops_unknown_refs():
     ]})
     a = Advisor("key", client=FakeClient(reply))
     out = a.find_conflicts([thought("n1", "Leave the job")], {"n1": [thought("o1", "Stay at the job")]}, [])
-    assert out == [Conflict("n1", "thought:o1", "Stay at the job", "Lean new")]
+    assert out == [Conflict("n1", "thought:o1", "Stay at the job", "Lean new", "Leave the job")]
 
 
 def test_find_conflicts_accepts_json_in_code_fence():
     reply = '```json\n{"conflicts": [{"new_id": "n1", "other_ref": "commitment", "advice": "A"}]}\n```'
     a = Advisor("key", client=FakeClient(reply))
     out = a.find_conflicts([thought("n1", "x")], {}, [("commitment", "Run the spike")])
-    assert out == [Conflict("n1", "commitment", "Run the spike", "A")]
+    assert out == [Conflict("n1", "commitment", "Run the spike", "A", "x")]
 
 
 def test_advisor_degrades_on_bad_response():

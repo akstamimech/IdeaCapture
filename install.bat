@@ -38,7 +38,8 @@ echo Starting Idea Capture...
 start "" ".venv\Scripts\pythonw.exe" "%~dp0idea_capture.py" --show
 
 echo.
-echo Done. Press Ctrl+Alt+I anytime to capture an idea.
+echo Done. Press your capture hotkey anytime (Win+Alt+I unless you changed it in config.json).
+echo Win+Alt+C opens a check-in.
 echo The first voice note downloads the speech model (about 500 MB), once.
 pause
 exit /b 0

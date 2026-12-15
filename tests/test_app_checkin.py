@@ -117,3 +117,15 @@ def test_bad_threshold_setting_does_not_break_checkin(app):
     app.checkin_now()
     pump(app, 5, lambda: app.checkin_window is not None)
     assert app.checkin_window is not None
+
+
+def test_hung_preparation_gives_up_and_backs_off(app, monkeypatch):
+    def hang(*args, **kwargs):
+        time.sleep(30)
+
+    monkeypatch.setattr(checkin_flow, "prepare_daily", hang)
+    monkeypatch.setattr(ic, "PREP_TIMEOUT_MS", 300)
+    app.start_checkin("daily", forced=True)
+    pump(app, 3, lambda: app.preparing is None)
+    assert app.preparing is None
+    assert app.retry.blocked("daily", ic.datetime.now().astimezone())

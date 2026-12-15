@@ -35,3 +35,15 @@ def test_config_float_falls_back_on_bad_value():
     assert idea_capture.config_float({"echo_threshold": "high"}, "echo_threshold", 0.75) == 0.75
     assert idea_capture.config_float({"echo_threshold": "0.8"}, "echo_threshold", 0.75) == 0.8
     assert idea_capture.config_float({}, "echo_threshold", 0.75) == 0.75
+
+
+def test_streams_exist_when_running_without_console(monkeypatch):
+    import sys
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    monkeypatch.delenv("HF_HUB_DISABLE_PROGRESS_BARS", raising=False)
+    idea_capture.prepare_background_process()
+    sys.stderr.write("progress bar\r")  # must not raise, as under pythonw
+    sys.stdout.write("x")
+    import os
+    assert os.environ["HF_HUB_DISABLE_PROGRESS_BARS"] == "1"

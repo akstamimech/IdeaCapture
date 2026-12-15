@@ -32,6 +32,7 @@ APP_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = APP_DIR / "config.json"
 LOG_PATH = APP_DIR / "idea_capture.log"
 INSTANCE_PORT = 48213
+PREP_TIMEOUT_MS = 180_000  # give up on preparing a check-in after 3 minutes
 
 DEFAULT_CONFIG = {
     # Leave empty to use "Idea Vault" inside your personal OneDrive.
@@ -86,6 +87,16 @@ def load_config() -> dict:
         except OSError:
             logging.exception("Could not write config.json")
     return cfg
+
+
+def prepare_background_process() -> None:
+    """pythonw has no console: sys.stdout/sys.stderr are None, and libraries that print
+    (download progress bars) crash, or deadlock on their next try. Give them a sink."""
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
+    os.environ["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
 
 
 def config_float(cfg: dict, key: str, default: float) -> float:
@@ -563,7 +574,18 @@ class CaptureApp:
         win.geometry(f"+{x}+{win.winfo_screenheight() // 3}")
         self.preparing = win
         self.prep_token += 1
-        threading.Thread(target=self._prepare_worker, args=(kind, forced, self.prep_token), daemon=True).start()
+        token = self.prep_token
+        threading.Thread(target=self._prepare_worker, args=(kind, forced, token), daemon=True).start()
+        self.root.after(PREP_TIMEOUT_MS, lambda: self._prepare_timed_out(kind, token))
+
+    def _prepare_timed_out(self, kind: str, token: int):
+        if token == self.prep_token and self.preparing is not None:
+            logging.error("Preparing the %s check-in took too long; giving up for now", kind)
+            self.prep_token += 1  # ignore the stuck preparation if it ever finishes
+            self.retry.fail(kind, datetime.now().astimezone())
+            self._close_preparing()
+            self.show()
+            self.set_status("Preparing the check-in took too long. Will try again in an hour.", error=True)
 
     def _cancel_preparing(self):
         self.prep_token += 1  # the result of the cancelled preparation will be ignored
@@ -777,6 +799,7 @@ def main() -> None:
         filename=LOG_PATH, level=logging.INFO,
         format="%(asctime)s %(levelname)s %(message)s", encoding="utf-8",
     )
+    prepare_background_process()
     if "--quit" in sys.argv:
         send_command(b"quit")  # stop a running copy, e.g. before reinstalling
         return

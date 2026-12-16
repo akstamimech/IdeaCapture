@@ -74,6 +74,8 @@ class WeeklyPlan:
     deferred: list[Conflict]
     personal: list[Thought]
     existing: WeeklyRecord | None
+    # Settings changes on hold (see guard.py): (setting, description, requested on), filled by the app.
+    held_changes: list[tuple[str, str, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -88,6 +90,7 @@ class Answers:
     conflict: dict[tuple[str, str], tuple[str, str]] = field(default_factory=dict)
     stalled: dict[str, str] = field(default_factory=dict)
     personal: dict[str, str] = field(default_factory=dict)
+    changes: dict[str, str] = field(default_factory=dict)  # setting -> confirm, drop or later
 
 
 # ---------------------------------------------------------------------------

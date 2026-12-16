@@ -215,3 +215,26 @@ def test_next_screen_fits_at_high_dpi_scaling(root):
     bottom = box.winfo_rooty() + box.winfo_height()
     assert box.winfo_height() > 60
     assert bottom <= w.message.winfo_rooty()
+
+
+def weekly_with_changes():
+    plan = WeeklyPlan("2026-W51", date(2026, 12, 20), None, None, [], [], [], [], [], None)
+    plan.held_changes = [("checkin_time", "Check-in time from 18:00 to 21:00", "2026-12-16")]
+    return plan
+
+
+def test_weekly_shows_held_changes_before_next(root):
+    w, _ = make(root, weekly_with_changes())
+    assert w.screens == ["changes", "next"]
+
+
+def test_held_change_defaults_to_decide_later_and_collects_answers(root):
+    w, got = make(root, weekly_with_changes())
+    w.next_var.set("x")
+    w.finish()
+    assert got["done"][0].changes == {"checkin_time": "later"}
+    w2, got2 = make(root, weekly_with_changes())
+    w2.change_vars["checkin_time"].set("confirm")
+    w2.next_var.set("x")
+    w2.finish()
+    assert got2["done"][0].changes == {"checkin_time": "confirm"}

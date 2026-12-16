@@ -6,3 +6,7 @@ echo_index.npz
 *.tmp
 .superpowers/
 .pytest_cache/
+guard.json
+models/
+check_running.*
+IdeaCapture.bundle

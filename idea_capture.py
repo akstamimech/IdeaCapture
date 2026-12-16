@@ -27,6 +27,8 @@ from pathlib import Path
 
 from vault import APP_VERSION, SAMPLE_RATE, ensure_vault, save_thought  # noqa: F401
 
+GUARD_NOTICES: list[str] = []  # settings changes put on hold at the last load_config
+
 APP_NAME = "Idea Capture"
 APP_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = APP_DIR / "config.json"
@@ -86,7 +88,27 @@ def load_config() -> dict:
             CONFIG_PATH.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
         except OSError:
             logging.exception("Could not write config.json")
-    return cfg
+    # Changes that weaken the check-in are held (see PRINCIPLES.md and guard.py).
+    from guard import Guard
+
+    try:
+        effective, notices = Guard(CONFIG_PATH.with_name("guard.json")).check(cfg, datetime.now().date())
+    except Exception:
+        logging.exception("Settings guard failed; using settings as written")
+        effective, notices = cfg, []
+    GUARD_NOTICES[:] = notices
+    for notice in notices:
+        logging.info("Held: %s", notice)
+    return effective
+
+
+def write_config_value(key: str, value) -> None:
+    try:
+        data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        data[key] = value
+        CONFIG_PATH.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    except (OSError, ValueError):
+        logging.exception("Could not update %s in config.json", key)
 
 
 def prepare_background_process() -> None:
@@ -476,6 +498,9 @@ class CaptureApp:
         self.snooze = Snooze()
         self.retry = RetryGate()
         self.prep_token = 0  # identifies the preparation in flight; a cancelled one is ignored
+        from guard import Guard
+
+        self.guard = Guard(CONFIG_PATH.with_name("guard.json"))
         self.checkin_window = None
         self.preparing = None  # the "Preparing…" window while a check-in is being prepared
 
@@ -483,6 +508,9 @@ class CaptureApp:
         root.after(100, self.poll)
         root.after(60_000, self.idle_check)
         root.after(5_000, self.tick)  # soon after start, so a missed check-in opens at login
+        if GUARD_NOTICES:
+            notice = " ".join(GUARD_NOTICES)
+            root.after(1_500, lambda: (self.show(), self.set_status(notice)))
 
     # -- event pump: other threads only talk to Tk through the queue --------
     def poll(self):
@@ -606,6 +634,9 @@ class CaptureApp:
             today = datetime.now().astimezone().date()
             prepare = prepare_weekly if kind == "weekly" else prepare_daily
             plan = prepare(self.vault, today, index, advisor, threshold)
+            if kind == "weekly":
+                plan.held_changes = [(p.key, self.guard.describe_pending(p), p.requested_on.isoformat())
+                                     for p in self.guard.pending()]
             del index  # frees the embedding model; it isn't needed while answering
             gc.collect()
             self.events.put(("checkin_ready", (kind, forced, plan, advisor, token)))
@@ -643,6 +674,8 @@ class CaptureApp:
         def on_done(answers):
             try:
                 apply(self.vault, plan, answers, datetime.now().astimezone())
+                if kind == "weekly":
+                    self.apply_change_decisions(answers.changes, plan.for_date)
                 return True
             except Exception:
                 logging.exception("Could not save the check-in")
@@ -659,6 +692,21 @@ class CaptureApp:
         window.bind("<Destroy>", lambda e: self._checkin_closed(e, window), add="+")
         self.checkin_window = window
         force_foreground(window)
+
+    def apply_change_decisions(self, decisions: dict, today) -> None:
+        from scheduler import schedule_from_config
+
+        for key, decision in decisions.items():
+            if decision not in ("confirm", "drop"):
+                continue
+            result = self.guard.decide(key, decision, today)
+            if result == "applied":
+                self.cfg[key] = self.guard.accepted(key)
+                logging.info("Applied held change to %s after the cooling-off", key)
+            elif result == "dropped":
+                write_config_value(key, self.guard.accepted(key))  # put the setting back
+                self.cfg[key] = self.guard.accepted(key)
+        self.schedule = schedule_from_config(self.cfg)
 
     def _checkin_closed(self, event, window):
         if event.widget is window:

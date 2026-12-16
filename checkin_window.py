@@ -29,6 +29,7 @@ TITLES = {
     "yesterday": "Your last one thing",
     "stalled": "Started, but not moving",
     "decisions": "Ideas that came back",
+    "changes": "Settings changes on hold",
     "next": "Your next one thing",
     "personal": "Personal thoughts (never sent to Claude)",
 }
@@ -80,6 +81,7 @@ class CheckinWindow(tk.Toplevel):
         self.conflict_notes = {k: tk.StringVar(self, "") for k in self.conflict_vars}
         self.stalled_vars = {t.id: tk.StringVar(self, "later") for t in getattr(plan, "stalled", [])}
         self.personal_vars = {t.id: tk.StringVar(self, "keep") for t in plan.personal}
+        self.change_vars = {key: tk.StringVar(self, "later") for key, _, _ in getattr(plan, "held_changes", [])}
         self.next_var.trace_add("write", self._next_edited)
         self._prefill()
 
@@ -142,6 +144,8 @@ class CheckinWindow(tk.Toplevel):
             out.append("stalled")
         if self._echo_items() or self._conflicts():
             out.append("decisions")
+        if self.weekly and self.plan.held_changes:
+            out.append("changes")
         out.append("next")
         if self.plan.personal:
             out.append("personal")
@@ -284,6 +288,16 @@ class CheckinWindow(tk.Toplevel):
             self._label(card, "If keeping both: how they fit", font=SMALL, fg=QUIET, bg=CARD).pack(fill="x", pady=(4, 0))
             tk.Entry(card, textvariable=self.conflict_notes[key], font=FONT, relief="flat", bg="#f3f3f0").pack(fill="x", ipady=3)
 
+    def _screen_changes(self, body):
+        self._label(body, "You asked for these, but they make check-ins easier to avoid, so they wait "
+                          "14 days and need a yes in two weekly reviews.", font=SMALL, fg=QUIET).pack(fill="x", pady=(0, 6))
+        for key, description, requested_on in self.plan.held_changes:
+            card = self._card(body)
+            self._label(card, description, font=HEAD, bg=CARD).pack(fill="x")
+            self._label(card, f"Asked for on {requested_on}", font=SMALL, fg=QUIET, bg=CARD).pack(fill="x")
+            self._radios(card, self.change_vars[key], [("confirm", "Still want it"), ("drop", "Drop it"),
+                                                        ("later", "Decide next week")]).pack(fill="x", pady=(6, 0))
+
     def _screen_next(self, body):
         if self.plan.candidates:
             self._label(body, "Pick a started idea, or type something new.", font=SMALL, fg=QUIET).pack(fill="x")
@@ -403,6 +417,7 @@ class CheckinWindow(tk.Toplevel):
                       for k, v in self.conflict_vars.items()},
             stalled={k: v.get() for k, v in self.stalled_vars.items()},
             personal={k: v.get() for k, v in self.personal_vars.items()},
+            changes={k: v.get() for k, v in self.change_vars.items()},
         )
         if self.on_done(answers) is False:
             self.message.config(text="Couldn't save your check-in. Your answers are still here; "

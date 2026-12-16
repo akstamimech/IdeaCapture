@@ -129,3 +129,41 @@ def test_hung_preparation_gives_up_and_backs_off(app, monkeypatch):
     pump(app, 3, lambda: app.preparing is None)
     assert app.preparing is None
     assert app.retry.blocked("daily", ic.datetime.now().astimezone())
+
+
+def write_config(tmp_path, **values):
+    import json
+    cfg = dict(ic.DEFAULT_CONFIG, vault_path=str(tmp_path / "Idea Vault"), tray_icon=False)
+    cfg.update(values)
+    (tmp_path / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+
+
+def test_weakening_setting_is_held_at_startup(tmp_path, monkeypatch):
+    import json
+    monkeypatch.setattr(ic, "APP_DIR", tmp_path)
+    monkeypatch.setattr(ic, "CONFIG_PATH", tmp_path / "config.json")
+    write_config(tmp_path)
+    ic.load_config()  # first run: baseline
+    write_config(tmp_path, checkin_time="21:00")
+    cfg = ic.load_config()
+    assert cfg["checkin_time"] == "18:00"
+    assert any("21:00" in n for n in ic.GUARD_NOTICES)
+    assert json.loads((tmp_path / "config.json").read_text())["checkin_time"] == "21:00"  # request kept
+
+
+def test_weekly_decisions_apply_or_drop(app, tmp_path, monkeypatch):
+    import json
+    from datetime import date, timedelta
+    from guard import Guard
+    monkeypatch.setattr(ic, "CONFIG_PATH", tmp_path / "config.json")
+    write_config(tmp_path, checkin_time="21:00", checkin_days=["mon"])
+    g = Guard(tmp_path / "guard.json")
+    base = dict(ic.DEFAULT_CONFIG)
+    g.check(base, date(2026, 12, 1))
+    g.check(dict(base, checkin_time="21:00", checkin_days=["mon"]), date(2026, 12, 1))
+    g.decide("checkin_time", "confirm", date(2026, 12, 6))
+    app.guard = Guard(tmp_path / "guard.json")
+    app.apply_change_decisions({"checkin_time": "confirm", "checkin_days": "drop"}, date(2026, 12, 20))
+    assert app.cfg["checkin_time"] == "21:00" and app.schedule.at.hour == 21
+    saved = json.loads((tmp_path / "config.json").read_text())
+    assert saved["checkin_days"] == ["mon", "tue", "wed", "thu", "fri"]  # dropped: config put back

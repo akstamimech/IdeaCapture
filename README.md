@@ -66,6 +66,15 @@ The first voice note downloads the Whisper speech model once (about 500 MB for `
 The first check-in downloads a small multilingual model (about 220 MB) that matches ideas
 across English, Hindi and Dutch. It runs on your PC.
 
+## Principles and changing the app
+
+`PRINCIPLES.md` lists the six things that make the app work. Changing settings so that
+check-ins are easier to avoid (fewer days, a later time, an echo threshold above 0.85)
+doesn't take effect straight away: the app holds the change, shows a note, and asks about it
+in your Sunday reviews. It applies only after 14 days and a "Still want it" in two reviews.
+Everything else applies at once. `AGENTS.md` asks any coding assistant to treat code changes
+the same way.
+
 ## Privacy
 
 Personal thoughts live in `personal/` in the vault. The app never passes them to the

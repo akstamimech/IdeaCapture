@@ -1,0 +1,84 @@
+name: Android app
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  desktop-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pyyaml numpy anthropic pytest
+      - run: xvfb-run -a python -m pytest tests -q
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pyyaml
+
+      - name: Unit tests
+        working-directory: android
+        env:
+          VAULT_SAMPLES: ${{ runner.temp }}/samples
+        run: gradle --no-daemon testReleaseUnitTest
+
+      - name: Desktop app reads the phone's files
+        run: python tests/check_android_samples.py "${{ runner.temp }}/samples"
+
+      - name: Signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            {
+              echo "SIGNING_KEYSTORE=$RUNNER_TEMP/release.jks"
+              echo "SIGNING_STORE_PASSWORD=$STORE_PASSWORD"
+              echo "SIGNING_KEY_PASSWORD=$STORE_PASSWORD"
+              echo "SIGNING_KEY_ALIAS=ideacapture"
+            } >> "$GITHUB_ENV"
+          else
+            echo "::warning::No signing key secret: this APK is signed with a throwaway key and won't install over a previous one."
+          fi
+
+      - name: Build APK
+        working-directory: android
+        run: gradle --no-daemon lintRelease assembleRelease
+
+      - name: Collect APK
+        run: cp android/app/build/outputs/apk/release/app-release.apk IdeaCapture.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: IdeaCapture-apk
+          path: IdeaCapture.apk
+
+      - name: Publish as the latest release
+        if: github.ref == 'refs/heads/master'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: android-latest
+          name: Idea Capture for Android (latest)
+          body: "Build ${{ github.run_number }} from ${{ github.sha }}. Download IdeaCapture.apk on your phone to install or update."
+          files: IdeaCapture.apk
+          make_latest: true

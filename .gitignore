@@ -10,3 +10,8 @@ guard.json
 models/
 check_running.*
 IdeaCapture.bundle
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+*.jks

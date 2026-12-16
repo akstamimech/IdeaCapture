@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Idea Capture</string>
+    <string name="capture_title">What\'s the idea?</string>
+    <string name="capture_hint">Type it, or tap Speak</string>
+    <string name="speak">Speak</string>
+    <string name="personal">Personal</string>
+    <string name="save">Save</string>
+    <string name="settings">Settings</string>
+    <string name="saved">Saved</string>
+    <string name="saved_personal">Saved as personal: never sent to Claude</string>
+    <string name="nothing_to_save">Nothing to save yet</string>
+    <string name="no_speech">No speech recognition on this phone. Install or enable Google\'s speech services.</string>
+    <string name="status_not_connected">Not connected to OneDrive yet: ideas wait on this phone. Open Settings to connect.</string>
+    <string name="status_connected">Connected to OneDrive.</string>
+    <string name="status_waiting">%1$d waiting to upload.</string>
+    <string name="status_waiting_error">%1$d waiting to upload. Last try: %2$s</string>
+
+    <string name="onedrive_heading">OneDrive</string>
+    <string name="onedrive_help">Ideas go to Idea Vault in your OneDrive, the same folder your PC uses. Paste the client ID of the app you registered with Microsoft, then connect. Ideas captured before you connect are kept and uploaded later.</string>
+    <string name="client_id_hint">Application (client) ID</string>
+    <string name="save_client_id">Save client ID</string>
+    <string name="connect_onedrive">Connect OneDrive</string>
+    <string name="disconnect_onedrive">Disconnect</string>
+    <string name="starting_sign_in">Starting sign-in…</string>
+    <string name="enter_code">The code below is copied. Paste it on the Microsoft page that just opened and sign in with your personal account, then come back here.</string>
+    <string name="code_expired">The code expired before sign-in finished. Tap Connect OneDrive again.</string>
+    <string name="connected">Connected to OneDrive</string>
+    <string name="upload_now">Upload now</string>
+    <string name="uploaded_n">Uploaded %1$d</string>
+
+    <string name="button_heading">Open with a button</string>
+    <string name="button_help">Turn on Idea Capture under Accessibility (it only listens for button presses; it reads nothing on screen). Then test the Plus Key: if the phone passes it to apps, one press will open capture. Holding volume-down also opens it; a short press still changes the volume.</string>
+    <string name="open_accessibility">Open Accessibility settings</string>
+    <string name="test_button">Test a button</string>
+    <string name="stop_test">Stop testing</string>
+    <string name="use_this_button">Use this button</string>
+    <string name="forget_button">Forget the button</string>
+    <string name="volume_long_press">Hold volume-down to open capture</string>
+    <string name="key_service_off">Button listening is off. Turn on Idea Capture in Accessibility settings.</string>
+    <string name="key_waiting">Press the Plus Key now. If nothing shows up here, your phone keeps that button to itself: use volume-down, the tile or the widget instead.</string>
+    <string name="key_seen">Seen: %1$s</string>
+    <string name="key_bound">Opens capture: %1$s</string>
+    <string name="key_none">No button set. Holding volume-down works if switched on below.</string>
+    <string name="key_service_label">Idea Capture button</string>
+    <string name="key_service_description">Opens Idea Capture when you press the button you chose, or hold volume-down. It only receives button presses and reads nothing on your screen.</string>
+
+    <string name="shortcuts_heading">Tile and widget</string>
+    <string name="shortcuts_help">The quick-settings tile works from anywhere, even the lock screen. The widget sits on your home screen.</string>
+    <string name="add_tile">Add quick-settings tile</string>
+    <string name="add_widget">Add home-screen widget</string>
+    <string name="widget_manual">Long-press your home screen, choose Widgets, and add Idea Capture.</string>
+    <string name="tile_label">Idea</string>
+    <string name="widget_label">New idea</string>
+</resources>

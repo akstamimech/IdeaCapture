@@ -2,7 +2,7 @@ from datetime import date, datetime, timedelta
 
 import pytest
 
-from advisor import Conflict
+from advisor import Conflict, NotesRead, Rating
 from checkin_flow import (
     Answers,
     apply_daily,
@@ -46,9 +46,23 @@ class FakeIndex:
 
 
 class FakeAdvisor:
-    def __init__(self, conflicts=None):
+    """read_notes returns `read` if given, else a read carrying `conflicts`; offline=True gives None."""
+
+    def __init__(self, conflicts=None, read=None, offline=False):
         self.conflicts = conflicts or []
+        self.read, self.offline = read, offline
         self.received = []
+        self.read_calls = []
+
+    def read_notes(self, open_thoughts, related, commitment, directions, today):
+        self.received.extend(open_thoughts)
+        for ns in related.values():
+            self.received.extend(ns)
+        self.directions, self.commitment_step = directions, commitment
+        self.read_calls.append([t.id for t in open_thoughts])
+        if self.offline:
+            return None
+        return self.read or NotesRead("", {}, [], self.conflicts)
 
     def find_conflicts(self, today, neighbours, directions):
         self.received.extend(today)
@@ -99,8 +113,9 @@ def test_prepare_daily_directions_include_started_commitment_and_weeks(vault, no
     save(vault, "new idea", TODAY)
     adv = FakeAdvisor()
     plan = prepare_daily(vault, TODAY, FakeIndex(), adv, 0.75)
-    assert ("thought:" + s.id, "geometric control") in adv.directions
+    assert s.id in adv.read_calls[0]
     assert ("commitment", "Run spike") in adv.directions
+    assert adv.commitment_step == "Run spike"
     assert plan.commitment.text == "spike"
     assert [t.id for t in plan.candidates] == [s.id]
 
@@ -169,6 +184,88 @@ def test_redo_same_day_overwrites_record(vault, now):
     apply_daily(vault, plan2, Answers(next_text="second"), now)
     assert len(list((vault / "checkins/daily").rglob("*.md"))) == 1
     assert load_daily(vault, TODAY).next.text == "second"
+
+
+def test_prepare_daily_builds_cards_with_brief_and_ratings(vault):
+    a = save(vault, "get a haircut", date(2026, 12, 1))
+    b = save(vault, "learn dutch", date(2026, 12, 2))
+    c = save(vault, "drone tag", date(2026, 12, 3))
+    read = NotesRead("You have been circling errands.", {a.id: Rating("soon", "Interview Friday", "Book Thursday")},
+                     [], [])
+    plan = prepare_daily(vault, TODAY, FakeIndex(), FakeAdvisor(read=read), 0.75)
+    assert plan.brief == "You have been circling errands."
+    first = plan.cards[0]
+    assert first.thought.id == a.id
+    assert (first.urgency, first.reason, first.take) == ("soon", "Interview Friday", "Book Thursday")
+    assert {card.thought.id for card in plan.cards} == {a.id, b.id, c.id}
+    saved = load_thought(a.path).meta
+    assert saved["urgency"] == "soon" and saved["urgency_reason"] == "Interview Friday"
+    assert saved["urgency_rated"] == "2026-12-15"
+    assert "urgency" not in load_thought(b.path).meta
+
+
+def test_prepare_daily_offline_uses_saved_ratings(vault):
+    save(vault, "learn dutch", date(2026, 12, 2))
+    crit = update_thought(save(vault, "renew passport", date(2026, 12, 1)), today=date(2026, 12, 10),
+                          urgency="critical", urgency_reason="Flight on the 20th")
+    plan = prepare_daily(vault, TODAY, FakeIndex(), FakeAdvisor(offline=True), 0.75)
+    assert plan.brief is None
+    assert plan.cards[0].thought.id == crit.id
+    assert (plan.cards[0].urgency, plan.cards[0].reason, plan.cards[0].take) == ("critical", "Flight on the 20th", "")
+    assert len(plan.cards) == 2
+
+
+def test_prepare_daily_never_sends_personal_to_read_notes(vault):
+    save(vault, "shared idea", date(2026, 12, 10))
+    save(vault, "shared today", TODAY)
+    p = save(vault, "private today", TODAY, private=True)
+    idx, adv = FakeIndex(nearest={}), FakeAdvisor()
+    plan = prepare_daily(vault, TODAY, idx, adv, 0.75)
+    assert adv.received and not any(t.private for t in adv.received + idx.received)
+    assert p.id not in {i for call in adv.read_calls for i in call}
+    assert [t.id for t in plan.personal] == [p.id]
+    assert p.id not in {card.thought.id for card in plan.cards}
+    assert "urgency" not in load_thought(p.path).meta
+
+
+def test_cards_carry_related_conflicts_and_groups(vault):
+    old = update_thought(save(vault, "quit drones", date(2026, 11, 20)), today=date(2026, 12, 1), status="let_go")
+    new = save(vault, "drone startup", TODAY)
+    other = save(vault, "call the notary", date(2026, 12, 5))
+    errand = save(vault, "buy stamps", date(2026, 12, 6))
+    conflict = Conflict(new.id, "thought:" + other.id, other.text, "Lean the startup", new.text)
+    read = NotesRead("B", {}, [([other.id, errand.id], "both at the post office")], [conflict])
+    idx = FakeIndex(echoes={new.id: [(old.id, 0.9)]}, nearest={new.id: [(old.id, 0.9)]})
+    adv = FakeAdvisor(read=read)
+    plan = prepare_daily(vault, TODAY, idx, adv, 0.75)
+    cards = {card.thought.id: card for card in plan.cards}
+    assert [(t.id, label) for t, label in cards[new.id].related] == [(old.id, "let go on 2026-12-01")]
+    assert cards[new.id].conflicts == [conflict]
+    assert [t.id for t in cards[other.id].together] == [errand.id]
+    assert [t.id for t in cards[errand.id].together] == [other.id]
+    assert cards[other.id].together_why == "both at the post office"
+    assert plan.cards[0].thought.id == new.id  # a new thought that contradicts something counts as soon
+    assert plan.conflicts == [conflict]
+
+
+def test_done_and_let_go_are_not_read_or_shown(vault):
+    update_thought(save(vault, "done one", date(2026, 12, 1)), today=TODAY, status="done")
+    update_thought(save(vault, "dropped", date(2026, 12, 1)), today=TODAY, status="let_go")
+    s = update_thought(save(vault, "started", date(2026, 12, 1)), today=TODAY, status="started")
+    adv = FakeAdvisor()
+    plan = prepare_daily(vault, TODAY, FakeIndex(), adv, 0.75)
+    assert adv.read_calls == [[s.id]]
+    assert [card.thought.id for card in plan.cards] == [s.id]
+
+
+def test_commitment_thought_is_found(vault, now):
+    t = update_thought(save(vault, "geometric control", date(2026, 12, 1)), today=TODAY, status="started")
+    write_daily(vault, DailyRecord(date(2026, 12, 14), now, None, Commitment("spike", "Run spike", t.id, date(2026, 12, 14)), []))
+    plan = prepare_daily(vault, TODAY, FakeIndex(), FakeAdvisor(), 0.75)
+    assert plan.commitment_thought.id == t.id
+
+    write_daily(vault, DailyRecord(date(2026, 12, 14), now, None, Commitment("x", "x", None, date(2026, 12, 14)), []))
+    assert prepare_daily(vault, TODAY, FakeIndex(), FakeAdvisor(), 0.75).commitment_thought is None
 
 
 def test_prepare_weekly_finds_stalled_and_circling(vault, now):

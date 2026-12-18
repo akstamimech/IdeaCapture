@@ -5,12 +5,14 @@ they are never handed to the echo index or the advisor.
 """
 from __future__ import annotations
 
+import logging
 from collections import Counter
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from advisor import Advisor, Conflict
+from advisor import URGENCIES, Advisor, Conflict, Rating
+from cards import select_cards
 from checkins import (
     Commitment,
     DailyRecord,
@@ -51,6 +53,19 @@ class EchoItem:
 
 
 @dataclass
+class Card:
+    """One open note the daily check-in asks about."""
+    thought: Thought
+    urgency: str
+    reason: str
+    take: str
+    related: list[tuple[Thought, str]]  # (thought, "similar" or "let go on <date>")
+    conflicts: list[Conflict]
+    together: list[Thought]             # the others in its group
+    together_why: str = ""
+
+
+@dataclass
 class DailyPlan:
     for_date: date
     commitment: Commitment | None
@@ -60,6 +75,9 @@ class DailyPlan:
     personal: list[Thought]
     existing: DailyRecord | None
     new: list[Thought] = field(default_factory=list)  # shared thoughts checked in this check-in
+    brief: str | None = None                          # None when Claude couldn't be reached
+    cards: list[Card] = field(default_factory=list)
+    commitment_thought: Thought | None = None
 
 
 @dataclass
@@ -110,6 +128,28 @@ def _let_go_dates(matches: list[tuple[Thought, float]]) -> dict[str, str]:
     return {m.id: str(m.meta.get("status_changed", "")) for m, _ in matches if m.status == "let_go"}
 
 
+OPEN = ("open", "started")
+
+
+def _saved_rating(t: Thought) -> Rating:
+    urgency = str(t.meta.get("urgency") or "none")
+    return Rating(urgency if urgency in URGENCIES else "none", str(t.meta.get("urgency_reason") or ""), "")
+
+
+def _save_ratings(by_id: dict[str, Thought], ratings: dict[str, Rating], today: date) -> None:
+    for tid, r in ratings.items():
+        t = by_id.get(tid)
+        if t is None or t.private:
+            continue
+        if t.meta.get("urgency") == r.urgency and (t.meta.get("urgency_reason") or "") == r.reason:
+            continue
+        try:
+            by_id[tid] = update_thought(t, today=today, urgency=r.urgency, urgency_reason=r.reason,
+                                        urgency_rated=today.isoformat())
+        except OSError as e:
+            logging.warning("Could not save a rating: %s", type(e).__name__)
+
+
 def prepare_daily(root: Path, today: date, index: EchoIndex, advisor: Advisor, threshold: float) -> DailyPlan:
     shared = list(iter_thoughts(root))
     index.sync(shared)
@@ -125,15 +165,45 @@ def prepare_daily(root: Path, today: date, index: EchoIndex, advisor: Advisor, t
 
     commitment = open_commitment(root, before=today)
     started = [t for t in shared if t.status == "started"]
-    conflicts: list[Conflict] = []
-    if todays:
-        neighbours = {t.id: [by_id[i] for i, _ in index.nearest(t, 5, t.day) if i in by_id] for t in todays}
-        directions = _directions(started, commitment, last_direction_lines(root, 4, before=today))
-        conflicts = [c for c in advisor.find_conflicts(todays, neighbours, directions)
-                     if c.other_ref != f"thought:{c.new_id}"]
+    open_thoughts = [t for t in shared if t.status in OPEN]
+    related = {t.id: [by_id[i] for i, _ in index.nearest(t, 5, t.day) if i in by_id and i != t.id]
+               for t in todays if t.status in OPEN}
+    step = (commitment.step or commitment.text) if commitment else None
+    directions = _directions([], commitment, last_direction_lines(root, 4, before=today))
+    read = advisor.read_notes(open_thoughts, related, step, directions, today) if open_thoughts else None
 
+    ratings: dict[str, Rating] = {}
+    groups: list[tuple[list[str], str]] = []
+    conflicts: list[Conflict] = []
+    if read is not None:
+        _save_ratings(by_id, read.ratings, today)
+        ratings, groups = read.ratings, read.groups
+        conflicts = [c for c in read.conflicts if c.other_ref != f"thought:{c.new_id}"]
+    open_thoughts = [by_id[t.id] for t in open_thoughts]
+    rating = {t.id: ratings.get(t.id) or _saved_rating(t) for t in open_thoughts}
+
+    new_ids = {t.id for t in todays}
+    conflict_ids = {c.new_id for c in conflicts} & new_ids
+    chosen = select_cards(open_thoughts, {i: r.urgency for i, r in rating.items()}, new_ids, conflict_ids, today)
+    echo_by_id = {item.thought.id: item for item in echoes}
+    cards = []
+    for t in chosen:
+        item = echo_by_id.get(t.id)
+        rel = []
+        if item is not None:
+            for m, _ in item.matches:
+                when = item.let_go_dates.get(m.id)
+                rel.append((m, f"let go on {when}" if m.id in item.let_go_dates else "similar"))
+        group = next((g for g in groups if t.id in g[0]), None)
+        together = [by_id[i] for i in group[0] if i != t.id and i in by_id] if group else []
+        r = rating[t.id]
+        cards.append(Card(t, r.urgency, r.reason, r.take, rel, [c for c in conflicts if c.new_id == t.id],
+                          together, group[1] if group else ""))
+
+    commitment_thought = by_id.get(commitment.thought_id) if commitment and commitment.thought_id else None
     personal = [t for t in iter_thoughts(root, private=True) if t.day == today]
-    return DailyPlan(today, commitment, started, echoes, conflicts, personal, load_daily(root, today), todays)
+    return DailyPlan(today, commitment, started, echoes, conflicts, personal, load_daily(root, today), todays,
+                     read.brief if read is not None and read.brief else None, cards, commitment_thought)
 
 
 def _stalled(root: Path, shared: list[Thought], today: date) -> list[Thought]:

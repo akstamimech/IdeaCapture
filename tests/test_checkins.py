@@ -36,6 +36,20 @@ def test_daily_record_round_trip(vault, now):
     assert not is_done(vault, "daily", date(2026, 12, 16))
 
 
+def test_daily_record_keeps_brief(vault, now):
+    rec = DailyRecord(date(2026, 12, 15), now, None, None, [], brief="You keep coming back to drones.")
+    write_daily(vault, rec)
+    assert load_daily(vault, date(2026, 12, 15)) == rec
+
+
+def test_old_daily_record_without_brief_loads(vault, now):
+    write_daily(vault, daily(date(2026, 12, 15), now))
+    path = vault / "checkins/daily/2026/12/2026-12-15.md"
+    path.write_text(path.read_text(encoding="utf-8").replace("brief: null\n", ""), encoding="utf-8")
+    assert "brief" not in path.read_text(encoding="utf-8")
+    assert load_daily(vault, date(2026, 12, 15)).brief is None
+
+
 def test_load_daily_missing_is_none(vault):
     assert load_daily(vault, date(2026, 1, 1)) is None
 

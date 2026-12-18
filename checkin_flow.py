@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -147,8 +147,8 @@ def _save_ratings(by_id: dict[str, Thought], ratings: dict[str, Rating], today: 
         t = by_id.get(tid)
         if t is None or t.private:
             continue
-        if t.meta.get("urgency") == r.urgency and (t.meta.get("urgency_reason") or "") == r.reason:
-            continue
+        if t.meta.get("urgency") == r.urgency:
+            continue  # reasons are reworded every read; rewriting for that only churns OneDrive
         try:
             by_id[tid] = update_thought(t, today=today, urgency=r.urgency, urgency_reason=r.reason,
                                         urgency_rated=today.isoformat())
@@ -193,7 +193,8 @@ def prepare_daily(root: Path, today: date, index: EchoIndex, advisor: Advisor, t
     rating = {t.id: ratings.get(t.id) or _saved_rating(t) for t in open_thoughts}
 
     new_ids = {t.id for t in todays}
-    conflict_ids = {c.new_id for c in conflicts} & new_ids
+    # New notes that contradict something or echo an earlier idea need a decision first.
+    conflict_ids = ({c.new_id for c in conflicts} | {item.thought.id for item in echoes}) & new_ids
     chosen = select_cards(open_thoughts, {i: r.urgency for i, r in rating.items()}, new_ids, conflict_ids, today,
                           again=again)
     echo_by_id = {item.thought.id: item for item in echoes}
@@ -429,7 +430,14 @@ def apply_daily(root: Path, plan: DailyPlan, answers: Answers, now: datetime) ->
     shared = _Shared(root, today)
     yesterday = _apply_yesterday(shared, plan.commitment, answers)
     decisions = _apply_echoes(shared, plan.echoes, answers, record_echo_of=True)
-    decisions += _apply_conflicts(shared, plan.conflicts, answers)
+    # A conflict not answered (its note didn't make the cards) waits for Sunday.
+    pending = {(c.new_id, c.other_ref): ("defer", "") for c in plan.conflicts}
+    decisions += _apply_conflicts(shared, plan.conflicts, replace(answers, conflict={**pending, **answers.conflict}))
+    # Reopened today: keep earlier conflict decisions this read didn't report again.
+    current = set(pending)
+    if plan.existing is not None:
+        decisions += [d for d in plan.existing.decisions
+                      if d.get("kind") == "conflict" and (d.get("new"), d.get("old")) not in current]
     for t in plan.new:
         shared.set(t.id, checked_on=today.isoformat())
     decisions += _apply_cards(shared, plan.cards, answers, today)

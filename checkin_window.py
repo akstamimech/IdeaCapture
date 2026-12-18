@@ -75,6 +75,7 @@ class CheckinWindow(tk.Toplevel):
         self.make_step = make_step
         self._results: queue.Queue = queue.Queue()
         self._picked: tuple[str, str] | None = None
+        self._syncing = False  # set while the window itself moves a card's answer
 
         # -- answer state (exists before any screen is drawn) ------------------
         self.result_var = tk.StringVar(self, "")
@@ -426,20 +427,41 @@ class CheckinWindow(tk.Toplevel):
                          [("keep", "Keep private"), ("share", "Share with Claude"), ("let_go", "Let go")]).pack(fill="x", pady=(6, 0))
 
     # -- next one thing -----------------------------------------------------------
+    # One source of truth: at most one card says "next", and it is the picked next thing.
+    def _set_card(self, thought_id: str, value: str) -> None:
+        self._syncing = True
+        try:
+            self.card_vars[thought_id].set(value)
+        finally:
+            self._syncing = False
+
     def _card_changed(self, thought_id: str) -> None:
+        if self._syncing:
+            return
         if self.card_vars[thought_id].get() == "next":
             self.pick_candidate(thought_id)
+        elif self._picked and self._picked[0] == thought_id:
+            self._picked = None
+            self.next_var.set("")
 
     def pick_candidate(self, thought_id: str) -> None:
         for t in list(self.plan.candidates) + [c.thought for c in self._cards()]:
             if t.id == thought_id:
                 self._picked = (t.id, t.text)
                 self.next_var.set(t.text)
+                for tid, var in self.card_vars.items():
+                    if tid == thought_id and var.get() != "next":
+                        self._set_card(tid, "next")
+                    elif tid != thought_id and var.get() == "next":
+                        self._set_card(tid, "later")
                 return
 
     def _next_edited(self, *_):
         if self._picked and self.next_var.get() != self._picked[1]:
+            old = self._picked[0]
             self._picked = None
+            if old in self.card_vars and self.card_vars[old].get() == "next":
+                self._set_card(old, "later")
 
     def get_step(self) -> str:
         return self.step_var.get()
@@ -518,7 +540,8 @@ class CheckinWindow(tk.Toplevel):
             stalled={k: v.get() for k, v in self.stalled_vars.items()},
             personal={k: v.get() for k, v in self.personal_vars.items()},
             changes={k: v.get() for k, v in self.change_vars.items()},
-            cards={k: v.get() for k, v in self.card_vars.items()},
+            cards={k: ("later" if v.get() == "next" and (not self._picked or self._picked[0] != k) else v.get())
+                   for k, v in self.card_vars.items()},
             unshown={k: v.get() for k, v in self.unshown_vars.items()},
         )
         if self.on_done(answers) is False:

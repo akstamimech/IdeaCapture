@@ -320,6 +320,55 @@ def test_card_answer_for_unknown_id_is_ignored(vault, now):
     assert [d for d in rec.decisions if d["kind"] == "card"] == []
 
 
+def test_ratings_rewritten_only_when_urgency_changes(vault):
+    a = update_thought(save(vault, "renew passport", date(2026, 12, 1)), today=date(2026, 12, 10),
+                       urgency="soon", urgency_reason="Old wording", urgency_rated="2026-12-10")
+    before = a.path.read_text(encoding="utf-8")
+    read = NotesRead("", {a.id: Rating("soon", "Same point, new words", "t")}, [], [])
+    plan = prepare_daily(vault, TODAY, FakeIndex(), FakeAdvisor(read=read), 0.75)
+    assert a.path.read_text(encoding="utf-8") == before
+    assert plan.cards[0].reason == "Same point, new words"
+    read = NotesRead("", {a.id: Rating("critical", "Flight moved up", "t")}, [], [])
+    prepare_daily(vault, TODAY, FakeIndex(), FakeAdvisor(read=read), 0.75)
+    meta = load_thought(a.path).meta
+    assert (meta["urgency"], meta["urgency_reason"], meta["urgency_rated"]) == ("critical", "Flight moved up", "2026-12-15")
+
+
+def test_unanswered_conflict_off_the_cards_is_deferred_to_sunday(vault, now):
+    old = save(vault, "stay at the job", date(2026, 11, 1))
+    off = save(vault, "leave the job", date(2026, 11, 2))
+    soon = [save(vault, f"urgent {i}", date(2026, 12, 1)) for i in range(5)]
+    conflict = Conflict(off.id, "thought:" + old.id, old.text, "Lean", off.text)
+    read = NotesRead("", {t.id: Rating("soon", "r", "t") for t in soon}, [], [conflict])
+    plan = prepare_daily(vault, TODAY, FakeIndex(), FakeAdvisor(read=read), 0.75)
+    assert off.id not in [c.thought.id for c in plan.cards]
+    rec = apply_daily(vault, plan, Answers(), now)
+    assert {"kind": "conflict", "new": off.id, "old": "thought:" + old.id, "decision": "defer", "note": ""} in rec.decisions
+    weekly = prepare_weekly(vault, SUNDAY, FakeIndex(), FakeAdvisor(), 0.75)
+    assert [(c.new_id, c.other_ref) for c in weekly.deferred] == [(off.id, "thought:" + old.id)]
+
+
+def test_reopen_keeps_earlier_conflict_decisions_claude_did_not_repeat(vault, now):
+    old = save(vault, "stay at the job", date(2026, 11, 1))
+    new = save(vault, "leave the job", TODAY)
+    conflict = Conflict(new.id, "thought:" + old.id, old.text, "Lean", new.text)
+    plan = prepare_daily(vault, TODAY, FakeIndex(), FakeAdvisor([conflict]), 0.75)
+    apply_daily(vault, plan, Answers(), now)
+    plan2 = prepare_daily(vault, TODAY, FakeIndex(), FakeAdvisor(), 0.75)  # second read finds no conflict
+    rec = apply_daily(vault, plan2, Answers(), now)
+    assert [d["decision"] for d in rec.decisions if d["kind"] == "conflict"] == ["defer"]
+
+
+def test_new_thought_that_echoes_gets_a_card_ahead_of_soon(vault):
+    let_go = update_thought(save(vault, "learn dutch", date(2026, 11, 1)), today=date(2026, 11, 5), status="let_go")
+    soon = [save(vault, f"urgent {i}", date(2026, 12, 1)) for i in range(5)]
+    echo = save(vault, "dutch lessons", TODAY)
+    read = NotesRead("", {t.id: Rating("soon", "r", "t") for t in soon}, [], [])
+    plan = prepare_daily(vault, TODAY, FakeIndex(echoes={echo.id: [(let_go.id, 0.9)]}), FakeAdvisor(read=read), 0.75)
+    assert plan.cards[0].thought.id == echo.id
+    assert plan.cards[0].related[0][1] == "let go on 2026-11-05"
+
+
 def test_prepare_weekly_finds_stalled_and_circling(vault, now):
     old = update_thought(save(vault, "old start", date(2026, 11, 1)), today=date(2026, 11, 30), status="started")
     fresh = update_thought(save(vault, "fresh start", date(2026, 11, 1)), today=date(2026, 12, 10), status="started")

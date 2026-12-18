@@ -5,7 +5,7 @@ Pure: takes thoughts and urgencies, returns the day's cards in order.
 - Critical thoughts are always shown, oldest first, at most `max_extra_critical` on top of
   the regular cards.
 - The regular cards (at most `max_cards`) fill three slots in order: soon thoughts (a new
-  thought that contradicts something counts as soon, and comes first), then new thoughts
+  thought that contradicts something or echoes an earlier idea comes first), then new thoughts
   since the last check-in, then the thoughts gone longest without being shown.
 - Later (`later_until` after today) holds back someday and unrated thoughts, never soon or
   critical ones.

@@ -17,6 +17,8 @@ MAX_NEIGHBOURS = 5
 MAX_FULL_WEEK = 50
 MAX_OPEN = 80     # open thoughts sent in the daily read
 MAX_CHARS = 300   # each cut to this many characters
+READ_MAX_TOKENS = 8000  # about 60 tokens per rated note with short ids, plus brief and groups
+READ_TIMEOUT = 120      # seconds; a long reply takes longer than the client's default 30
 URGENCIES = ("critical", "soon", "someday", "none")
 URGENT = ("critical", "soon")
 
@@ -162,10 +164,12 @@ READ_PROMPT = (
     "3. groups: notes that could be acted on together, with one line on why.\n"
     "4. conflicts: open notes that point the opposite way from an earlier note, the next thing "
     "or a direction, with one or two sentences on which way to lean and why.\n"
+    "Use the ids and refs exactly as given (n1, r1, week:…, commitment). Keep each reason and take "
+    "to one short line.\n"
     "Reply with JSON only: {\"brief\": \"...\", \"thoughts\": [{\"id\": \"...\", "
     "\"urgency\": \"...\", \"reason\": \"...\", \"take\": \"...\"}], \"groups\": "
     "[{\"ids\": [\"...\"], \"why\": \"...\"}], \"conflicts\": [{\"new_id\": \"...\", "
-    "\"other_ref\": \"thought:<id> or a direction ref\", \"advice\": \"...\"}]}"
+    "\"other_ref\": \"n…, r… or a direction ref\", \"advice\": \"...\"}]}"
 )
 
 
@@ -205,13 +209,14 @@ class Advisor:
             self._client = anthropic.Anthropic(api_key=self.api_key, timeout=30, max_retries=1)
         return self._client
 
-    def _ask(self, model: str, max_tokens: int, prompt: str) -> str | None:
+    def _ask(self, model: str, max_tokens: int, prompt: str, timeout: float | None = None) -> str | None:
         if not self.available:
             return None
         try:
+            extra = {"timeout": timeout} if timeout is not None else {}
             reply = self._get_client().messages.create(
                 model=model, max_tokens=max_tokens, system=SYSTEM,
-                messages=[{"role": "user", "content": prompt}],
+                messages=[{"role": "user", "content": prompt}], **extra,
             )
             text = "".join(getattr(b, "text", "") for b in reply.content).strip()
             return text or None
@@ -266,8 +271,17 @@ class Advisor:
         if not open_thoughts:
             return None
         payload = build_notes_payload(open_thoughts, related, commitment, directions, today)
-        reply = self._ask(self.read_model, 2000,
-                          READ_PROMPT + "\n\n" + json.dumps(payload, ensure_ascii=False))
+        # Short aliases instead of 36-character ids: they make up much of the reply otherwise.
+        alias = {e["id"]: f"n{i}" for i, e in enumerate(payload["open"], 1)}
+        rel_alias = {e["ref"]: f"r{i}" for i, e in enumerate(payload["related"], 1)}
+        sent = dict(payload, open=[dict(e, id=alias[e["id"]]) for e in payload["open"]],
+                    related=[dict(e, ref=rel_alias[e["ref"]]) for e in payload["related"]])
+        back = {a: i for i, a in alias.items()}
+        back_ref = {a: f"thought:{tid}" for tid, a in alias.items()}
+        back_ref.update({a: ref for ref, a in rel_alias.items()})
+        reply = self._ask(self.read_model, READ_MAX_TOKENS,
+                          READ_PROMPT + "\n\n" + json.dumps(sent, ensure_ascii=False, default=str),
+                          timeout=READ_TIMEOUT)
         if reply is None:
             return None
         try:
@@ -283,9 +297,15 @@ class Advisor:
             refs.update({f"thought:{n.id}": n.text for n in ns})
         refs.update(dict(directions))
 
+        def real_id(value) -> str:
+            return back.get(str(value), "")
+
+        def real_ref(value) -> str:
+            return back_ref.get(str(value), str(value))
+
         ratings: dict[str, Rating] = {}
         for item in _as_items(data.get("thoughts")):
-            tid = str(item.get("id", ""))
+            tid = real_id(item.get("id", ""))
             if tid in by_id:
                 urgency = str(item.get("urgency", "")).strip().lower()
                 ratings[tid] = Rating(urgency if urgency in URGENCIES else "none",
@@ -294,12 +314,12 @@ class Advisor:
         groups: list[tuple[list[str], str]] = []
         for item in _as_items(data.get("groups")):
             raw = item.get("ids") if isinstance(item.get("ids"), list) else []
-            ids = list(dict.fromkeys(str(i) for i in raw if str(i) in by_id))
+            ids = list(dict.fromkeys(real_id(i) for i in raw if real_id(i) in by_id))
             if len(ids) >= 2:
                 groups.append((ids, str(item.get("why", "") or "").strip()))
         conflicts: list[Conflict] = []
         for item in _as_items(data.get("conflicts")):
-            new_id, ref = str(item.get("new_id", "")), str(item.get("other_ref", ""))
+            new_id, ref = real_id(item.get("new_id", "")), real_ref(item.get("other_ref", ""))
             if new_id in by_id and ref in refs and ref != f"thought:{new_id}":
                 conflicts.append(Conflict(new_id, ref, refs[ref], str(item.get("advice", "") or "").strip(),
                                           by_id[new_id].text))

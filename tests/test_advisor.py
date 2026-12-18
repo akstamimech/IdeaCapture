@@ -197,9 +197,9 @@ def test_read_notes_rejects_private():
 def test_read_notes_parses_reply():
     reply = json.dumps({
         "brief": "B",
-        "thoughts": [{"id": "a", "urgency": "soon", "reason": "R", "take": "T"}],
-        "groups": [{"ids": ["a", "b"], "why": "same errand"}],
-        "conflicts": [{"new_id": "a", "other_ref": "thought:b", "advice": "Lean a"}],
+        "thoughts": [{"id": "n1", "urgency": "soon", "reason": "R", "take": "T"}],
+        "groups": [{"ids": ["n1", "n2"], "why": "same errand"}],
+        "conflicts": [{"new_id": "n1", "other_ref": "n2", "advice": "Lean a"}],
     })
     a = Advisor("key", client=FakeClient(reply))
     out = a.read_notes([thought("a", "Get a haircut"), thought("b", "Skip haircuts")], {}, None, [], TODAY)
@@ -210,11 +210,12 @@ def test_read_notes_parses_reply():
 def test_read_notes_drops_unknown_ids_and_bad_urgency():
     reply = json.dumps({
         "brief": "B",
-        "thoughts": [{"id": "a", "urgency": "asap", "reason": "R", "take": "T"},
-                     {"id": "ghost", "urgency": "soon", "reason": "", "take": ""}],
-        "groups": [{"ids": ["a", "ghost"], "why": "x"}, {"ids": ["a", "b", "ghost"], "why": "y"}],
-        "conflicts": [{"new_id": "ghost", "other_ref": "thought:a", "advice": "x"},
-                      {"new_id": "a", "other_ref": "thought:ghost", "advice": "x"}],
+        "thoughts": [{"id": "n1", "urgency": "asap", "reason": "R", "take": "T"},
+                     {"id": "a", "urgency": "soon", "reason": "", "take": ""},
+                     {"id": "n9", "urgency": "soon", "reason": "", "take": ""}],
+        "groups": [{"ids": ["n1", "n9"], "why": "x"}, {"ids": ["n1", "n2", "n9"], "why": "y"}],
+        "conflicts": [{"new_id": "n9", "other_ref": "n1", "advice": "x"},
+                      {"new_id": "n1", "other_ref": "r9", "advice": "x"}],
     })
     a = Advisor("key", client=FakeClient(reply))
     out = a.read_notes([thought("a", "A"), thought("b", "B")], {}, None, [], TODAY)
@@ -230,7 +231,8 @@ def test_read_notes_uses_read_model():
     Advisor("key", client=client).read_notes([thought("a", "A")], {}, None, [], TODAY)
     (call,) = client.calls
     assert call["model"] == "claude-sonnet-5-5"
-    assert call["max_tokens"] == 2000
+    assert call["max_tokens"] == 8000
+    assert call["timeout"] == 120
     assert "No praise" in call["system"]
     client2 = FakeClient("{}")
     Advisor("key", client=client2, read_model="claude-opus-5-5").read_notes([thought("a", "A")], {}, None, [], TODAY)
@@ -241,3 +243,21 @@ def test_read_notes_skips_call_with_nothing_open():
     client = FakeClient("{}")
     assert Advisor("key", client=client).read_notes([], {}, None, [], TODAY) is None
     assert client.calls == []
+
+
+def test_read_notes_sends_short_aliases_and_maps_them_back():
+    long_ids = [f"{i:08d}-aaaa-bbbb-cccc-{i:012d}" for i in range(80)]
+    open_thoughts = [thought(tid, f"note {i}") for i, tid in enumerate(long_ids)]
+    old = thought("ffffffff-old0-0000-0000-000000000000", "older note")
+    client = FakeClient(json.dumps({
+        "brief": "B",
+        "thoughts": [{"id": f"n{i + 1}", "urgency": "soon", "reason": "r", "take": "t"} for i in range(80)],
+        "groups": [{"ids": ["n1", "n2"], "why": "w"}],
+        "conflicts": [{"new_id": "n1", "other_ref": "r1", "advice": "a"}],
+    }))
+    out = Advisor("key", client=client).read_notes(open_thoughts, {long_ids[0]: [old]}, None, [], TODAY)
+    sent = client.calls[0]["messages"][0]["content"]
+    assert not any(tid in sent for tid in long_ids) and old.id not in sent
+    assert set(out.ratings) == set(long_ids)
+    assert out.groups == [([long_ids[0], long_ids[1]], "w")]
+    assert out.conflicts == [Conflict(long_ids[0], "thought:" + old.id, "older note", "a", "note 0")]

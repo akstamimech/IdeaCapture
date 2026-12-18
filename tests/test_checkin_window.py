@@ -357,3 +357,38 @@ def test_cards_screen_fits_at_high_dpi(root):
     region = [int(float(v)) for v in area.canvas.cget("scrollregion").split()]
     assert region[3] > area.canvas.winfo_height()  # scrolls instead of growing past the screen
     assert w.next_button.winfo_rooty() + w.next_button.winfo_height() <= w.winfo_rooty() + w.winfo_height()
+
+
+def test_next_card_moved_to_done_is_no_longer_the_next_thing(root):
+    w, got = make(root, full_daily())
+    w.result_var.set("no")
+    w.card_vars["t1"].set("next")
+    w.card_vars["t1"].set("done")
+    assert w.next_var.get() == ""
+    w.next_var.set("Something else")
+    w.finish()
+    a = got["done"][0]
+    assert a.cards["t1"] == "done" and a.next_thought_id is None
+
+
+def test_only_one_card_can_be_next(root):
+    w, got = make(root, full_daily())
+    w.result_var.set("no")
+    w.card_vars["t1"].set("next")
+    w.card_vars["t2"].set("next")
+    assert w.card_vars["t1"].get() == "later"
+    w.finish()
+    a = got["done"][0]
+    assert a.cards == {"t1": "later", "t2": "next"} and a.next_thought_id == "t2"
+
+
+def test_picking_a_cards_note_on_next_screen_marks_the_card(root):
+    w, got = make(root, full_daily())
+    w.result_var.set("no")
+    w.pick_candidate("t1")
+    assert w.card_vars["t1"].get() == "next"
+    w.next_var.set("my own words")
+    assert w.card_vars["t1"].get() == "later"
+    w.finish()
+    a = got["done"][0]
+    assert a.cards["t1"] == "later" and a.next_thought_id is None

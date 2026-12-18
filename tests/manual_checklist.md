@@ -16,6 +16,12 @@ Run after `install.bat`. Tick each line.
 - [ ] Without an API key, "Make it concrete" leaves the typed step as is, and the check-in still finishes.
 - [ ] Reopening today's check-in on demand shows today's answers filled in.
 - [ ] Radio buttons, cards and text look right on a high-DPI screen.
+- [ ] With an API key and a few open notes, the check-in starts with "What you've been thinking about".
+- [ ] A note like "get a haircut before the interview on Friday" is rated soon, and comes back
+      every day (even after Later) until it's marked done or let go.
+- [ ] Offline (Wi-Fi off), the check-in has no brief but still shows note cards.
+- [ ] "Did you?" names the note your last one thing came from.
+- [ ] Sunday's review lists notes the daily cards didn't show that week.
 
 ## App wiring
 

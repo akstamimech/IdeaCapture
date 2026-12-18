@@ -29,6 +29,7 @@ class DailyRecord:
     yesterday: dict | None
     next: Commitment | None
     decisions: list[dict] = field(default_factory=list)
+    brief: str | None = None  # what Claude said you had been thinking about
 
 
 @dataclass
@@ -101,6 +102,7 @@ def write_daily(root: Path, rec: DailyRecord) -> Path:
         "yesterday": rec.yesterday,
         "next": _commitment_to_dict(rec.next),
         "decisions": rec.decisions,
+        "brief": rec.brief,
     }
     write_atomic(path, dump_document(meta, _summary(rec.yesterday, rec.next, rec.decisions)))
     return path
@@ -138,6 +140,7 @@ def _daily_from_meta(meta: dict) -> DailyRecord:
         meta.get("yesterday"),
         _commitment_from_dict(meta.get("next")),
         list(meta.get("decisions") or []),
+        meta.get("brief") or None,
     )
 
 

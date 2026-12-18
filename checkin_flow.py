@@ -5,12 +5,14 @@ they are never handed to the echo index or the advisor.
 """
 from __future__ import annotations
 
+import logging
 from collections import Counter
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from advisor import Advisor, Conflict
+from advisor import URGENCIES, Advisor, Conflict, Rating
+from cards import select_cards
 from checkins import (
     Commitment,
     DailyRecord,
@@ -29,6 +31,8 @@ from echoes import EchoIndex
 from vault import Thought, find_thought, iter_thoughts, load_thought, share_thought, update_thought
 
 STALLED_AFTER = timedelta(days=14)
+LATER = timedelta(days=7)
+CARD_DECISIONS = ("next", "done", "later", "let_go")
 NEW_WINDOW = timedelta(days=7)  # unchecked thoughts this recent count as new (weekends, missed days)
 
 
@@ -51,6 +55,19 @@ class EchoItem:
 
 
 @dataclass
+class Card:
+    """One open note the daily check-in asks about."""
+    thought: Thought
+    urgency: str
+    reason: str
+    take: str
+    related: list[tuple[Thought, str]]  # (thought, "similar" or "let go on <date>")
+    conflicts: list[Conflict]
+    together: list[Thought]             # the others in its group
+    together_why: str = ""
+
+
+@dataclass
 class DailyPlan:
     for_date: date
     commitment: Commitment | None
@@ -60,6 +77,9 @@ class DailyPlan:
     personal: list[Thought]
     existing: DailyRecord | None
     new: list[Thought] = field(default_factory=list)  # shared thoughts checked in this check-in
+    brief: str | None = None                          # None when Claude couldn't be reached
+    cards: list[Card] = field(default_factory=list)
+    commitment_thought: Thought | None = None
 
 
 @dataclass
@@ -76,6 +96,8 @@ class WeeklyPlan:
     existing: WeeklyRecord | None
     # Settings changes on hold (see guard.py): (setting, description, requested on), filled by the app.
     held_changes: list[tuple[str, str, str]] = field(default_factory=list)
+    # Open notes the daily cards didn't reach this week, oldest first.
+    unshown: list[Thought] = field(default_factory=list)
 
 
 @dataclass
@@ -91,6 +113,8 @@ class Answers:
     stalled: dict[str, str] = field(default_factory=dict)
     personal: dict[str, str] = field(default_factory=dict)
     changes: dict[str, str] = field(default_factory=dict)  # setting -> confirm, drop or later
+    cards: dict[str, str] = field(default_factory=dict)    # thought id -> one of CARD_DECISIONS
+    unshown: dict[str, str] = field(default_factory=dict)  # thought id -> keep, done or let_go
 
 
 # ---------------------------------------------------------------------------
@@ -110,12 +134,36 @@ def _let_go_dates(matches: list[tuple[Thought, float]]) -> dict[str, str]:
     return {m.id: str(m.meta.get("status_changed", "")) for m, _ in matches if m.status == "let_go"}
 
 
+OPEN = ("open", "started")
+
+
+def _saved_rating(t: Thought) -> Rating:
+    urgency = str(t.meta.get("urgency") or "none")
+    return Rating(urgency if urgency in URGENCIES else "none", str(t.meta.get("urgency_reason") or ""), "")
+
+
+def _save_ratings(by_id: dict[str, Thought], ratings: dict[str, Rating], today: date) -> None:
+    for tid, r in ratings.items():
+        t = by_id.get(tid)
+        if t is None or t.private:
+            continue
+        if t.meta.get("urgency") == r.urgency:
+            continue  # reasons are reworded every read; rewriting for that only churns OneDrive
+        try:
+            by_id[tid] = update_thought(t, today=today, urgency=r.urgency, urgency_reason=r.reason,
+                                        urgency_rated=today.isoformat())
+        except OSError as e:
+            logging.warning("Could not save a rating: %s", type(e).__name__)
+
+
 def prepare_daily(root: Path, today: date, index: EchoIndex, advisor: Advisor, threshold: float) -> DailyPlan:
     shared = list(iter_thoughts(root))
     index.sync(shared)
     by_id = {t.id: t for t in shared}
     # New = not yet looked at by a check-in, from the last week: covers weekends and missed days.
-    todays = [t for t in shared if not t.meta.get("checked_on") and today - NEW_WINDOW < t.day <= today]
+    # Checked today still counts, so reopening today's check-in shows the same thing.
+    todays = [t for t in shared if t.meta.get("checked_on") in (None, "", today.isoformat())
+              and today - NEW_WINDOW < t.day <= today]
 
     echoes = []
     for t in todays:
@@ -123,17 +171,51 @@ def prepare_daily(root: Path, today: date, index: EchoIndex, advisor: Advisor, t
         if matches:
             echoes.append(EchoItem(t, matches, _let_go_dates(matches)))
 
+    existing = load_daily(root, today)
+    again = {str(d.get("thought")) for d in (existing.decisions if existing else []) if d.get("kind") == "card"}
     commitment = open_commitment(root, before=today)
     started = [t for t in shared if t.status == "started"]
-    conflicts: list[Conflict] = []
-    if todays:
-        neighbours = {t.id: [by_id[i] for i, _ in index.nearest(t, 5, t.day) if i in by_id] for t in todays}
-        directions = _directions(started, commitment, last_direction_lines(root, 4, before=today))
-        conflicts = [c for c in advisor.find_conflicts(todays, neighbours, directions)
-                     if c.other_ref != f"thought:{c.new_id}"]
+    open_thoughts = [t for t in shared if t.status in OPEN]
+    related = {t.id: [by_id[i] for i, _ in index.nearest(t, 5, t.day) if i in by_id and i != t.id]
+               for t in todays if t.status in OPEN}
+    step = (commitment.step or commitment.text) if commitment else None
+    directions = _directions([], commitment, last_direction_lines(root, 4, before=today))
+    read = advisor.read_notes(open_thoughts, related, step, directions, today) if open_thoughts else None
 
+    ratings: dict[str, Rating] = {}
+    groups: list[tuple[list[str], str]] = []
+    conflicts: list[Conflict] = []
+    if read is not None:
+        _save_ratings(by_id, read.ratings, today)
+        ratings, groups = read.ratings, read.groups
+        conflicts = [c for c in read.conflicts if c.other_ref != f"thought:{c.new_id}"]
+    open_thoughts = [by_id[t.id] for t in open_thoughts]
+    rating = {t.id: ratings.get(t.id) or _saved_rating(t) for t in open_thoughts}
+
+    new_ids = {t.id for t in todays}
+    # New notes that contradict something or echo an earlier idea need a decision first.
+    conflict_ids = ({c.new_id for c in conflicts} | {item.thought.id for item in echoes}) & new_ids
+    chosen = select_cards(open_thoughts, {i: r.urgency for i, r in rating.items()}, new_ids, conflict_ids, today,
+                          again=again)
+    echo_by_id = {item.thought.id: item for item in echoes}
+    cards = []
+    for t in chosen:
+        item = echo_by_id.get(t.id)
+        rel = []
+        if item is not None:
+            for m, _ in item.matches:
+                when = item.let_go_dates.get(m.id)
+                rel.append((m, f"let go on {when}" if m.id in item.let_go_dates else "similar"))
+        group = next((g for g in groups if t.id in g[0]), None)
+        together = [by_id[i] for i in group[0] if i != t.id and i in by_id] if group else []
+        r = rating[t.id]
+        cards.append(Card(t, r.urgency, r.reason, r.take, rel, [c for c in conflicts if c.new_id == t.id],
+                          together, group[1] if group else ""))
+
+    commitment_thought = by_id.get(commitment.thought_id) if commitment and commitment.thought_id else None
     personal = [t for t in iter_thoughts(root, private=True) if t.day == today]
-    return DailyPlan(today, commitment, started, echoes, conflicts, personal, load_daily(root, today), todays)
+    return DailyPlan(today, commitment, started, echoes, conflicts, personal, existing, todays,
+                     read.brief if read is not None and read.brief else None, cards, commitment_thought)
 
 
 def _stalled(root: Path, shared: list[Thought], today: date) -> list[Thought]:
@@ -198,8 +280,12 @@ def prepare_weekly(root: Path, today: date, index: EchoIndex, advisor: Advisor, 
         existing = None
     personal = [t for t in iter_thoughts(root, private=True) if t.status == "open"]
     started = [t for t in shared if t.status == "started"]
+    stalled = _stalled(root, shared, today)
+    stalled_ids = {t.id for t in stalled}
+    unshown = sorted((t for t in shared if t.status in OPEN and t.day < today and t.id not in stalled_ids
+                      and _as_date(t.meta.get("last_shown"), date.min) < start), key=lambda t: t.created)
     return WeeklyPlan(week, today, commitment, direction, started, circling,
-                      _stalled(root, shared, today), deferred, personal, existing)
+                      stalled, deferred, personal, existing, unshown=unshown)
 
 
 def concrete_step(advisor: Advisor, root: Path, text: str, thought_id: str | None) -> str:
@@ -314,16 +400,49 @@ def _apply_next(shared: _Shared, answers: Answers, today: date) -> Commitment | 
                       answers.next_thought_id, today)
 
 
+CARD_STATUS = {"done": "done", "let_go": "let_go"}
+
+
+def _apply_cards(shared: _Shared, cards: list[Card], answers: Answers, today: date) -> list[dict]:
+    decisions = []
+    for card in cards:
+        tid = card.thought.id
+        if tid not in shared.by_id:
+            continue
+        fields: dict = {"last_shown": today.isoformat()}
+        decision = answers.cards.get(tid)
+        if decision not in CARD_DECISIONS:
+            decision = None
+        if decision in CARD_STATUS:
+            fields["status"] = CARD_STATUS[decision]
+        if decision == "later":
+            fields["later_until"] = (today + LATER).isoformat()
+        elif decision and shared.by_id[tid].meta.get("later_until"):
+            fields["later_until"] = None
+        shared.set(tid, **fields)
+        if decision:
+            decisions.append({"kind": "card", "thought": tid, "decision": decision})
+    return decisions
+
+
 def apply_daily(root: Path, plan: DailyPlan, answers: Answers, now: datetime) -> DailyRecord:
     today = plan.for_date
     shared = _Shared(root, today)
     yesterday = _apply_yesterday(shared, plan.commitment, answers)
     decisions = _apply_echoes(shared, plan.echoes, answers, record_echo_of=True)
-    decisions += _apply_conflicts(shared, plan.conflicts, answers)
+    # A conflict not answered (its note didn't make the cards) waits for Sunday.
+    pending = {(c.new_id, c.other_ref): ("defer", "") for c in plan.conflicts}
+    decisions += _apply_conflicts(shared, plan.conflicts, replace(answers, conflict={**pending, **answers.conflict}))
+    # Reopened today: keep earlier conflict decisions this read didn't report again.
+    current = set(pending)
+    if plan.existing is not None:
+        decisions += [d for d in plan.existing.decisions
+                      if d.get("kind") == "conflict" and (d.get("new"), d.get("old")) not in current]
     for t in plan.new:
         shared.set(t.id, checked_on=today.isoformat())
+    decisions += _apply_cards(shared, plan.cards, answers, today)
     _apply_personal(root, plan.personal, answers, today)
-    rec = DailyRecord(today, now, yesterday, _apply_next(shared, answers, today), decisions)
+    rec = DailyRecord(today, now, yesterday, _apply_next(shared, answers, today), decisions, plan.brief)
     write_daily(root, rec)
     return rec
 
@@ -339,6 +458,11 @@ def apply_weekly(root: Path, plan: WeeklyPlan, answers: Answers, now: datetime) 
         if decision in STALLED_STATUS:
             shared.set(t.id, status=STALLED_STATUS[decision])
             decisions.append({"kind": "stalled", "thought": t.id, "decision": decision})
+    for t in plan.unshown:
+        decision = answers.unshown.get(t.id)
+        if decision in CARD_STATUS:
+            shared.set(t.id, status=CARD_STATUS[decision])
+            decisions.append({"kind": "unshown", "thought": t.id, "decision": decision})
     _apply_personal(root, plan.personal, answers, today)
     rec = WeeklyRecord(plan.week, today, now, yesterday, plan.direction,
                        _apply_next(shared, answers, today), decisions)

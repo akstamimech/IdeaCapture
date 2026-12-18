@@ -63,6 +63,8 @@ DEFAULT_CONFIG = {
     "anthropic_api_key": "",
     "daily_model": "claude-haiku-5-5",
     "weekly_model": "claude-sonnet-5-5",
+    # Reads your open notes once per daily check-in (brief, urgency, cards).
+    "read_model": "claude-sonnet-5-5",
     # How alike two ideas must be (0 to 1) to count as the same idea coming back.
     "echo_threshold": 0.75,
 }
@@ -628,7 +630,8 @@ class CaptureApp:
             cfg = self.cfg
             key = (cfg.get("anthropic_api_key") or "").strip() or os.environ.get("ANTHROPIC_API_KEY")
             advisor = Advisor(key, cfg.get("daily_model", "claude-haiku-5-5"),
-                              cfg.get("weekly_model", "claude-sonnet-5-5"))
+                              cfg.get("weekly_model", "claude-sonnet-5-5"),
+                              read_model=cfg.get("read_model", "claude-sonnet-5-5"))
             index = SafeIndex(EchoIndex(APP_DIR / "echo_index.npz", FastEmbedder(cache_dir=APP_DIR / "models")))
             threshold = config_float(cfg, "echo_threshold", 0.75)
             today = datetime.now().astimezone().date()

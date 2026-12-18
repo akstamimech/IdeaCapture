@@ -25,14 +25,20 @@ HEAD = ("Segoe UI", 10, "bold")
 WRAP = 520
 
 TITLES = {
+    "brief": "What you've been thinking about",
     "direction": "This week's direction",
     "yesterday": "Your last one thing",
     "stalled": "Started, but not moving",
     "decisions": "Ideas that came back",
+    "cards": "Your notes",
     "changes": "Settings changes on hold",
+    "unshown": "Not shown this week",
     "next": "Your next one thing",
     "personal": "Personal thoughts (never sent to Claude)",
 }
+
+CARD_OPTIONS = [("next", "Make it my next thing"), ("done", "Done already"), ("later", "Later"), ("let_go", "Let go")]
+URGENCY_WORDS = {"critical": "Critical", "soon": "Soon", "someday": "Someday"}
 
 
 class ScrollArea(tk.Frame):
@@ -69,6 +75,7 @@ class CheckinWindow(tk.Toplevel):
         self.make_step = make_step
         self._results: queue.Queue = queue.Queue()
         self._picked: tuple[str, str] | None = None
+        self._syncing = False  # set while the window itself moves a card's answer
 
         # -- answer state (exists before any screen is drawn) ------------------
         self.result_var = tk.StringVar(self, "")
@@ -76,14 +83,19 @@ class CheckinWindow(tk.Toplevel):
         self.idea_done_var = tk.BooleanVar(self, False)
         self.next_var = tk.StringVar(self, "")
         self.step_var = tk.StringVar(self, "")
-        self.echo_vars = {i.thought.id: tk.StringVar(self, "later") for i in self._echo_items()}
+        # Daily: echoes and conflicts are shown on the note cards, so only card conflicts get a choice.
+        self.echo_vars = {i.thought.id: tk.StringVar(self, "later") for i in self._echo_items()} if self.weekly else {}
         self.conflict_vars = {(c.new_id, c.other_ref): tk.StringVar(self, "defer") for c in self._conflicts()}
         self.conflict_notes = {k: tk.StringVar(self, "") for k in self.conflict_vars}
         self.stalled_vars = {t.id: tk.StringVar(self, "later") for t in getattr(plan, "stalled", [])}
         self.personal_vars = {t.id: tk.StringVar(self, "keep") for t in plan.personal}
         self.change_vars = {key: tk.StringVar(self, "later") for key, _, _ in getattr(plan, "held_changes", [])}
+        self.card_vars = {c.thought.id: tk.StringVar(self, "later") for c in self._cards()}
+        self.unshown_vars = {t.id: tk.StringVar(self, "keep") for t in getattr(plan, "unshown", [])}
         self.next_var.trace_add("write", self._next_edited)
         self._prefill()
+        for tid, var in self.card_vars.items():
+            var.trace_add("write", lambda *_, tid=tid: self._card_changed(tid))
 
         self.screens = self._screen_list()
         self.index = 0
@@ -132,20 +144,31 @@ class CheckinWindow(tk.Toplevel):
         return self.plan.circling if self.weekly else self.plan.echoes
 
     def _conflicts(self):
-        return self.plan.deferred if self.weekly else self.plan.conflicts
+        if self.weekly:
+            return self.plan.deferred
+        return [c for card in self._cards() for c in card.conflicts]
+
+    def _cards(self):
+        return [] if self.weekly else self.plan.cards
 
     def _screen_list(self) -> list[str]:
         out = []
+        if not self.weekly and self.plan.brief:
+            out.append("brief")
         if self.weekly and self.plan.direction:
             out.append("direction")
         if self.plan.commitment is not None:
             out.append("yesterday")
         if self.weekly and self.plan.stalled:
             out.append("stalled")
-        if self._echo_items() or self._conflicts():
+        if self.weekly and (self._echo_items() or self._conflicts()):
             out.append("decisions")
+        if self._cards():
+            out.append("cards")
         if self.weekly and self.plan.held_changes:
             out.append("changes")
+        if self.weekly and self.plan.unshown:
+            out.append("unshown")
         out.append("next")
         if self.plan.personal:
             out.append("personal")
@@ -173,6 +196,8 @@ class CheckinWindow(tk.Toplevel):
                 self.conflict_notes[key].set(d.get("note") or "")
             elif d.get("kind") == "stalled" and d.get("thought") in self.stalled_vars:
                 self.stalled_vars[d["thought"]].set(d["decision"])
+            elif d.get("kind") == "card" and d.get("thought") in self.card_vars:
+                self.card_vars[d["thought"]].set(d["decision"])
 
     # -- widgets ------------------------------------------------------------------
     def _button(self, parent, text, command, quiet=False):
@@ -229,6 +254,12 @@ class CheckinWindow(tk.Toplevel):
         self.back_button.config(state="normal" if self.index else "disabled")
 
     # -- screens --------------------------------------------------------------------
+    def _screen_brief(self, body):
+        card = self._card(body)
+        self._label(card, self.plan.brief, bg=CARD).pack(fill="x")
+        if self._cards():
+            self._label(body, "Next: the notes worth a decision today.", font=SMALL, fg=QUIET).pack(fill="x")
+
     def _screen_direction(self, body):
         card = self._card(body)
         self._label(card, self.plan.direction, bg=CARD).pack(fill="x")
@@ -238,6 +269,10 @@ class CheckinWindow(tk.Toplevel):
         card = self._card(body)
         self._label(card, f"You said you'd: {c.step or c.text}", font=HEAD, bg=CARD).pack(fill="x")
         self._label(card, f"Set on {c.set_on:%A %d %B}", font=SMALL, fg=QUIET, bg=CARD).pack(fill="x", pady=(0, 8))
+        source = getattr(self.plan, "commitment_thought", None)
+        if source is not None:
+            self._label(card, f"from: '{source.text[:60]}', {source.created:%A}", font=SMALL, fg=QUIET,
+                        bg=CARD).pack(fill="x", pady=(0, 8))
         self._label(card, "Did you?", bg=CARD).pack(fill="x")
         self._radios(card, self.result_var, [("yes", "Yes"), ("partly", "Partly"), ("no", "No")]).pack(fill="x")
         if c.thought_id:
@@ -288,6 +323,62 @@ class CheckinWindow(tk.Toplevel):
             self._label(card, "If keeping both: how they fit", font=SMALL, fg=QUIET, bg=CARD).pack(fill="x", pady=(4, 0))
             tk.Entry(card, textvariable=self.conflict_notes[key], font=FONT, relief="flat", bg="#f3f3f0").pack(fill="x", ipady=3)
 
+    def _conflict_choice(self, card, c):
+        key = (c.new_id, c.other_ref)
+        self._label(card, "Points a different way from", font=SMALL, fg=WARN, bg=CARD).pack(fill="x", pady=(6, 0))
+        self._label(card, c.other_text, bg=CARD, wrap=480).pack(fill="x")
+        if c.advice:
+            self._label(card, f"Claude: {c.advice}", font=SMALL, fg=QUIET, bg=CARD, wrap=480).pack(fill="x", pady=(4, 0))
+        options = [("new", "Follow this one"), ("old", "Keep the earlier one"), ("both", "Keep both"),
+                   ("defer", "Decide on Sunday")]
+        radios = tk.Frame(card, bg=CARD)
+        radios.pack(fill="x", pady=(4, 0))
+        for value, label in options:
+            tk.Radiobutton(radios, text=label, value=value, variable=self.conflict_vars[key], bg=CARD, fg=INK,
+                           font=FONT, activebackground=CARD, selectcolor=CARD, bd=0, highlightthickness=0).pack(anchor="w")
+        self._label(card, "If keeping both: how they fit", font=SMALL, fg=QUIET, bg=CARD).pack(fill="x", pady=(4, 0))
+        tk.Entry(card, textvariable=self.conflict_notes[key], font=FONT, relief="flat", bg="#f3f3f0").pack(fill="x", ipady=3)
+
+    def _screen_cards(self, body):
+        area = ScrollArea(body)
+        area.pack(fill="both", expand=True)
+        for c in self._cards():
+            t = c.thought
+            card = self._card(area.inner)
+            self._label(card, t.text, font=HEAD, bg=CARD, wrap=480).pack(fill="x")
+            self._label(card, f"{t.created:%A} {t.created.day} {t.created:%B}", font=SMALL, fg=QUIET,
+                        bg=CARD).pack(fill="x")
+            if c.urgency in URGENCY_WORDS:
+                line = URGENCY_WORDS[c.urgency] + (f": {c.reason}" if c.reason else "")
+                fg = WARN if c.urgency in ("critical", "soon") else QUIET
+                self._label(card, line, font=SMALL, fg=fg, bg=CARD, wrap=480).pack(fill="x", pady=(4, 0))
+            if c.take:
+                self._label(card, f"Claude: {c.take}", font=SMALL, fg=QUIET, bg=CARD, wrap=480).pack(fill="x", pady=(2, 0))
+            for other, label in c.related[:3]:
+                prefix = "Like an earlier idea" if label == "similar" else f"Like an idea you {label}"
+                self._label(card, f"{prefix}: {other.text}", font=SMALL, fg=QUIET, bg=CARD, wrap=480).pack(fill="x")
+            if c.together:
+                names = "; ".join(o.text[:60] for o in c.together)
+                why = f" ({c.together_why})" if c.together_why else ""
+                self._label(card, f"Could go together with: {names}{why}", font=SMALL, fg=QUIET, bg=CARD,
+                            wrap=480).pack(fill="x", pady=(2, 0))
+            for conflict in c.conflicts:
+                self._conflict_choice(card, conflict)
+            self._radios(card, self.card_vars[t.id], CARD_OPTIONS).pack(fill="x", pady=(6, 0))
+
+    def _screen_unshown(self, body):
+        self._label(body, "Open notes the daily check-ins didn't get to this week.", font=SMALL,
+                    fg=QUIET).pack(fill="x", pady=(0, 6))
+        area = ScrollArea(body)
+        area.pack(fill="both", expand=True)
+        for t in self.plan.unshown:
+            card = self._card(area.inner)
+            self._label(card, t.text, bg=CARD, wrap=480).pack(fill="x")
+            self._label(card, f"{t.created:%A} {t.created.day} {t.created:%B}", font=SMALL, fg=QUIET,
+                        bg=CARD).pack(fill="x")
+            self._radios(card, self.unshown_vars[t.id],
+                         [("keep", "Keep"), ("done", "Done already"), ("let_go", "Let go")]).pack(fill="x", pady=(6, 0))
+
     def _screen_changes(self, body):
         self._label(body, "You asked for these, but they make check-ins easier to avoid, so they wait "
                           "14 days and need a yes in two weekly reviews.", font=SMALL, fg=QUIET).pack(fill="x", pady=(0, 6))
@@ -298,12 +389,18 @@ class CheckinWindow(tk.Toplevel):
             self._radios(card, self.change_vars[key], [("confirm", "Still want it"), ("drop", "Drop it"),
                                                         ("later", "Decide next week")]).pack(fill="x", pady=(6, 0))
 
+    def _next_picks(self):
+        marked = [c.thought for c in self._cards() if self.card_vars[c.thought.id].get() == "next"]
+        ids = {t.id for t in marked}
+        return marked + [t for t in self.plan.candidates if t.id not in ids]
+
     def _screen_next(self, body):
-        if self.plan.candidates:
-            self._label(body, "Pick a started idea, or type something new.", font=SMALL, fg=QUIET).pack(fill="x")
+        picks_list = self._next_picks()
+        if picks_list:
+            self._label(body, "Pick one, or type something new.", font=SMALL, fg=QUIET).pack(fill="x")
             picks = tk.Frame(body, bg=BG)
             picks.pack(fill="x", pady=(4, 8))
-            for t in self.plan.candidates[:5]:
+            for t in picks_list[:5]:
                 text = t.text if len(t.text) <= 70 else t.text[:67] + "…"
                 tk.Button(picks, text=text, anchor="w", relief="flat", bg=CARD, fg=INK, font=SMALL,
                           command=lambda tid=t.id: self.pick_candidate(tid)).pack(fill="x", pady=1)
@@ -330,16 +427,41 @@ class CheckinWindow(tk.Toplevel):
                          [("keep", "Keep private"), ("share", "Share with Claude"), ("let_go", "Let go")]).pack(fill="x", pady=(6, 0))
 
     # -- next one thing -----------------------------------------------------------
+    # One source of truth: at most one card says "next", and it is the picked next thing.
+    def _set_card(self, thought_id: str, value: str) -> None:
+        self._syncing = True
+        try:
+            self.card_vars[thought_id].set(value)
+        finally:
+            self._syncing = False
+
+    def _card_changed(self, thought_id: str) -> None:
+        if self._syncing:
+            return
+        if self.card_vars[thought_id].get() == "next":
+            self.pick_candidate(thought_id)
+        elif self._picked and self._picked[0] == thought_id:
+            self._picked = None
+            self.next_var.set("")
+
     def pick_candidate(self, thought_id: str) -> None:
-        for t in self.plan.candidates:
+        for t in list(self.plan.candidates) + [c.thought for c in self._cards()]:
             if t.id == thought_id:
                 self._picked = (t.id, t.text)
                 self.next_var.set(t.text)
+                for tid, var in self.card_vars.items():
+                    if tid == thought_id and var.get() != "next":
+                        self._set_card(tid, "next")
+                    elif tid != thought_id and var.get() == "next":
+                        self._set_card(tid, "later")
                 return
 
     def _next_edited(self, *_):
         if self._picked and self.next_var.get() != self._picked[1]:
+            old = self._picked[0]
             self._picked = None
+            if old in self.card_vars and self.card_vars[old].get() == "next":
+                self._set_card(old, "later")
 
     def get_step(self) -> str:
         return self.step_var.get()
@@ -418,6 +540,9 @@ class CheckinWindow(tk.Toplevel):
             stalled={k: v.get() for k, v in self.stalled_vars.items()},
             personal={k: v.get() for k, v in self.personal_vars.items()},
             changes={k: v.get() for k, v in self.change_vars.items()},
+            cards={k: ("later" if v.get() == "next" and (not self._picked or self._picked[0] != k) else v.get())
+                   for k, v in self.card_vars.items()},
+            unshown={k: v.get() for k, v in self.unshown_vars.items()},
         )
         if self.on_done(answers) is False:
             self.message.config(text="Couldn't save your check-in. Your answers are still here; "

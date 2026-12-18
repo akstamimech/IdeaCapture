@@ -829,10 +829,16 @@ class CaptureApp:
                 keep_audio=bool(self.cfg.get("keep_audio", True)),
             )
         except Exception as exc:
-            logging.exception("Could not save the thought")
+            if self.private:
+                logging.error("Could not save a personal thought: %s", type(exc).__name__)
+            else:
+                logging.exception("Could not save the thought")
             self.set_status(f"Could not save: {exc}", error=True)
             return "break"
-        logging.info("Saved %s", path)
+        if self.private:
+            logging.info("Saved a personal thought")  # never its name: file names start with its words
+        else:
+            logging.info("Saved %s", path)
         self.text.delete("1.0", "end")
         self.pending_voice = None
         if self.private:

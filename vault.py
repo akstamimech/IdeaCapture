@@ -177,6 +177,11 @@ def load_thought(path: Path) -> Thought:
     return Thought(str(meta["id"]), path, _parse_created(meta["created"]), body, meta)
 
 
+def log_name(path: Path) -> str:
+    """How a thought file appears in the log: personal ones are never named (principle 5)."""
+    return "a personal thought file" if "personal" in Path(path).parts else str(path)
+
+
 def iter_thoughts(root: Path, *, private: bool = False) -> Iterator[Thought]:
     """Shared thoughts, or with private=True personal ones; never both. Oldest first."""
     base = root / (PERSONAL_DIR if private else SHARED_DIR)
@@ -186,16 +191,18 @@ def iter_thoughts(root: Path, *, private: bool = False) -> Iterator[Thought]:
             t = load_thought(path)
             mtime = path.stat().st_mtime
         except (OSError, ValueError, UnicodeDecodeError) as exc:
-            logging.warning("Skipping unreadable thought %s: %s", path, exc)
+            logging.warning("Skipping unreadable thought %s: %s", log_name(path),
+                            type(exc).__name__ if private else exc)
             continue
         if not private and t.private:
             # Moved into thoughts/ by hand but still marked personal: never treat it as shared.
-            logging.warning("Skipping %s: marked personal but stored with shared thoughts", path)
+            logging.warning("Skipping a file marked personal but stored with shared thoughts")
             continue
         if t.id in by_id:
             # A OneDrive conflict copy: same thought twice. Keep the newest version.
             keep, drop = (t, by_id[t.id][1]) if mtime > by_id[t.id][0] else (by_id[t.id][1], t)
-            logging.warning("Duplicate thought id %s: using %s, ignoring %s", t.id, keep.path, drop.path)
+            logging.warning("Duplicate thought id %s: using %s, ignoring %s", t.id,
+                            log_name(keep.path), log_name(drop.path))
             if keep is t:
                 by_id[t.id] = (mtime, t)
             continue

@@ -167,3 +167,13 @@ def test_weekly_decisions_apply_or_drop(app, tmp_path, monkeypatch):
     assert app.cfg["checkin_time"] == "21:00" and app.schedule.at.hour == 21
     saved = json.loads((tmp_path / "config.json").read_text())
     assert saved["checkin_days"] == ["mon", "tue", "wed", "thu", "fri"]  # dropped: config put back
+
+
+def test_saving_a_personal_thought_logs_no_words(app, caplog):
+    import logging
+    caplog.set_level(logging.INFO)
+    app.private = True
+    app.text.insert("1.0", "very private words here")
+    app.save()
+    assert "Saved a personal thought" in caplog.text
+    assert "private-words" not in caplog.text and "very-private" not in caplog.text

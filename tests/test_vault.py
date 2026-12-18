@@ -156,3 +156,23 @@ def test_write_atomic_retries_when_file_is_locked(tmp_path, monkeypatch):
     target = tmp_path / "x.md"
     v.write_atomic(target, "hello")
     assert target.read_text(encoding="utf-8") == "hello" and calls["n"] == 3
+
+
+def test_logs_never_name_personal_thoughts(vault, now, caplog):
+    import logging
+    import shutil
+    caplog.set_level(logging.INFO)
+    d = vault / "personal" / "thoughts" / "2026" / "12"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "2026-12-16_010000_secret-words-here.md").write_text("", encoding="utf-8")  # unreadable
+    p = save_thought(vault, "other secret words", private=True, now=now)
+    shutil.copy(p, p.with_name(p.stem + "-DESKTOP.md"))  # duplicate id
+    list(iter_thoughts(vault, private=True))
+    moved = save_thought(vault, "hidden personal words", private=True, now=now)
+    dest = vault / "thoughts" / "2026" / "12" / moved.name
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(moved), str(dest))  # marked personal, but in the shared folder
+    list(iter_thoughts(vault))
+    assert caplog.records, "expected warnings to be logged"
+    for word in ("secret", "other-secret", "hidden", "personal-words"):
+        assert word not in caplog.text

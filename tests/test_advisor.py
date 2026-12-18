@@ -1,5 +1,5 @@
 import json
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -8,7 +8,10 @@ import pytest
 from advisor import (
     Advisor,
     Conflict,
+    NotesRead,
+    Rating,
     build_conflict_payload,
+    build_notes_payload,
     build_weekly_payload,
 )
 from conftest import TZ
@@ -16,11 +19,12 @@ from echoes import PrivacyError
 from vault import Thought
 
 
-def thought(tid, text, private=False):
-    meta = {"id": tid, "status": "open"}
+def thought(tid, text, private=False, created=None, **meta_extra):
+    meta = {"id": tid, "status": "open", **meta_extra}
     if private:
         meta["private"] = True
-    return Thought(tid, Path(f"/x/{tid}.md"), datetime(2026, 12, 15, 12, tzinfo=TZ), text, meta)
+    created = created or datetime(2026, 12, 15, 12, tzinfo=TZ)
+    return Thought(tid, Path(f"/x/{tid}.md"), created, text, meta)
 
 
 class FakeClient:
@@ -142,3 +146,98 @@ def test_real_client_has_short_timeout_and_one_retry(monkeypatch):
     monkeypatch.setattr(anthropic, "Anthropic", Fake)
     assert Advisor("key").concretize("step", None, []) == "ok"
     assert seen == {"api_key": "key", "timeout": 30, "max_retries": 1}
+
+
+# ---------------------------------------------------------------------------
+# Daily read of open notes
+# ---------------------------------------------------------------------------
+
+TODAY = date(2026, 12, 15)
+
+
+def test_notes_payload_caps_at_80_keeping_urgent():
+    old = datetime(2026, 10, 1, 9, tzinfo=TZ)
+    urgent = [thought(f"u{i}", "urgent", created=old, urgency="soon") for i in range(3)]
+    urgent.append(thought("c", "critical", created=old, urgency="critical"))
+    rest = [thought(f"r{i:02d}", "x" * 400, created=datetime(2026, 11, 1, 9, tzinfo=TZ) + timedelta(hours=i))
+            for i in range(86)]
+    payload = build_notes_payload(urgent + rest, {}, None, [], TODAY)
+    ids = [e["id"] for e in payload["open"]]
+    assert len(ids) == 80
+    assert {"u0", "u1", "u2", "c"} <= set(ids)
+    newest = sorted(rest, key=lambda t: t.created, reverse=True)[:76]
+    assert set(ids) - {"u0", "u1", "u2", "c"} == {t.id for t in newest}
+    assert all(len(e["text"]) <= 300 for e in payload["open"])
+    entry = next(e for e in payload["open"] if e["id"] == "c")
+    assert entry["date"] == "2026-10-01" and entry["days_open"] == 75
+    assert entry["urgency"] == "critical" and entry["status"] == "open"
+    assert payload["today"] == "2026-12-15"
+
+
+def test_notes_payload_lists_related_and_directions():
+    a = thought("a", "new idea")
+    n = thought("n", "old idea", status="let_go")
+    payload = build_notes_payload([a], {"a": [n, a]}, "Run the spike", [("week:2026-W50", "Focus on drones")], TODAY)
+    assert payload["related"] == [{"ref": "thought:n", "text": "old idea", "status": "let_go"}]
+    assert payload["commitment"] == "Run the spike"
+    assert payload["directions"] == [{"ref": "week:2026-W50", "text": "Focus on drones"}]
+
+
+def test_read_notes_rejects_private():
+    client = FakeClient("{}")
+    a = Advisor("key", client=client)
+    p, s = thought("p", "secret", private=True), thought("s", "shared")
+    with pytest.raises(PrivacyError):
+        a.read_notes([p], {}, None, [], TODAY)
+    with pytest.raises(PrivacyError):
+        a.read_notes([s], {"s": [p]}, None, [], TODAY)
+    assert client.calls == []
+
+
+def test_read_notes_parses_reply():
+    reply = json.dumps({
+        "brief": "B",
+        "thoughts": [{"id": "a", "urgency": "soon", "reason": "R", "take": "T"}],
+        "groups": [{"ids": ["a", "b"], "why": "same errand"}],
+        "conflicts": [{"new_id": "a", "other_ref": "thought:b", "advice": "Lean a"}],
+    })
+    a = Advisor("key", client=FakeClient(reply))
+    out = a.read_notes([thought("a", "Get a haircut"), thought("b", "Skip haircuts")], {}, None, [], TODAY)
+    assert out == NotesRead("B", {"a": Rating("soon", "R", "T")}, [(["a", "b"], "same errand")],
+                            [Conflict("a", "thought:b", "Skip haircuts", "Lean a", "Get a haircut")])
+
+
+def test_read_notes_drops_unknown_ids_and_bad_urgency():
+    reply = json.dumps({
+        "brief": "B",
+        "thoughts": [{"id": "a", "urgency": "asap", "reason": "R", "take": "T"},
+                     {"id": "ghost", "urgency": "soon", "reason": "", "take": ""}],
+        "groups": [{"ids": ["a", "ghost"], "why": "x"}, {"ids": ["a", "b", "ghost"], "why": "y"}],
+        "conflicts": [{"new_id": "ghost", "other_ref": "thought:a", "advice": "x"},
+                      {"new_id": "a", "other_ref": "thought:ghost", "advice": "x"}],
+    })
+    a = Advisor("key", client=FakeClient(reply))
+    out = a.read_notes([thought("a", "A"), thought("b", "B")], {}, None, [], TODAY)
+    assert out.ratings == {"a": Rating("none", "R", "T")}
+    assert out.groups == [(["a", "b"], "y")]
+    assert out.conflicts == []
+    for client in (FakeClient("not json"), FakeClient(error=RuntimeError("down")), FakeClient('["list"]')):
+        assert Advisor("key", client=client).read_notes([thought("a", "A")], {}, None, [], TODAY) is None
+
+
+def test_read_notes_uses_read_model():
+    client = FakeClient('{"brief": "", "thoughts": [], "groups": [], "conflicts": []}')
+    Advisor("key", client=client).read_notes([thought("a", "A")], {}, None, [], TODAY)
+    (call,) = client.calls
+    assert call["model"] == "claude-sonnet-5-5"
+    assert call["max_tokens"] == 2000
+    assert "No praise" in call["system"]
+    client2 = FakeClient("{}")
+    Advisor("key", client=client2, read_model="claude-opus-5-5").read_notes([thought("a", "A")], {}, None, [], TODAY)
+    assert client2.calls[0]["model"] == "claude-opus-5-5"
+
+
+def test_read_notes_skips_call_with_nothing_open():
+    client = FakeClient("{}")
+    assert Advisor("key", client=client).read_notes([], {}, None, [], TODAY) is None
+    assert client.calls == []

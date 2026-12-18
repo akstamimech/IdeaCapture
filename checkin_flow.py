@@ -96,6 +96,8 @@ class WeeklyPlan:
     existing: WeeklyRecord | None
     # Settings changes on hold (see guard.py): (setting, description, requested on), filled by the app.
     held_changes: list[tuple[str, str, str]] = field(default_factory=list)
+    # Open notes the daily cards didn't reach this week, oldest first.
+    unshown: list[Thought] = field(default_factory=list)
 
 
 @dataclass
@@ -112,6 +114,7 @@ class Answers:
     personal: dict[str, str] = field(default_factory=dict)
     changes: dict[str, str] = field(default_factory=dict)  # setting -> confirm, drop or later
     cards: dict[str, str] = field(default_factory=dict)    # thought id -> one of CARD_DECISIONS
+    unshown: dict[str, str] = field(default_factory=dict)  # thought id -> keep, done or let_go
 
 
 # ---------------------------------------------------------------------------
@@ -276,8 +279,12 @@ def prepare_weekly(root: Path, today: date, index: EchoIndex, advisor: Advisor, 
         existing = None
     personal = [t for t in iter_thoughts(root, private=True) if t.status == "open"]
     started = [t for t in shared if t.status == "started"]
+    stalled = _stalled(root, shared, today)
+    stalled_ids = {t.id for t in stalled}
+    unshown = sorted((t for t in shared if t.status in OPEN and t.day < today and t.id not in stalled_ids
+                      and _as_date(t.meta.get("last_shown"), date.min) < start), key=lambda t: t.created)
     return WeeklyPlan(week, today, commitment, direction, started, circling,
-                      _stalled(root, shared, today), deferred, personal, existing)
+                      stalled, deferred, personal, existing, unshown=unshown)
 
 
 def concrete_step(advisor: Advisor, root: Path, text: str, thought_id: str | None) -> str:
@@ -443,6 +450,11 @@ def apply_weekly(root: Path, plan: WeeklyPlan, answers: Answers, now: datetime) 
         if decision in STALLED_STATUS:
             shared.set(t.id, status=STALLED_STATUS[decision])
             decisions.append({"kind": "stalled", "thought": t.id, "decision": decision})
+    for t in plan.unshown:
+        decision = answers.unshown.get(t.id)
+        if decision in CARD_STATUS:
+            shared.set(t.id, status=CARD_STATUS[decision])
+            decisions.append({"kind": "unshown", "thought": t.id, "decision": decision})
     _apply_personal(root, plan.personal, answers, today)
     rec = WeeklyRecord(plan.week, today, now, yesterday, plan.direction,
                        _apply_next(shared, answers, today), decisions)

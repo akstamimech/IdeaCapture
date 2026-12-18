@@ -360,6 +360,30 @@ def test_apply_weekly_stalled_and_deferred(vault, now):
     assert load_thought(n1.path).status == "let_go"
 
 
+def test_weekly_lists_thoughts_not_shown_this_week(vault, now):
+    shown_tue = update_thought(save(vault, "shown tuesday", date(2026, 12, 1)), today=TODAY, last_shown="2026-12-15")
+    shown_last_week = update_thought(save(vault, "shown last week", date(2026, 11, 20)), today=TODAY,
+                                     last_shown="2026-12-10")
+    never = save(vault, "never shown", date(2026, 11, 1))
+    update_thought(save(vault, "finished", date(2026, 11, 1)), today=TODAY, status="done")
+    save(vault, "captured sunday", SUNDAY)
+    save(vault, "private", date(2026, 11, 1), private=True)
+    plan = prepare_weekly(vault, SUNDAY, FakeIndex(), FakeAdvisor(), 0.75)
+    assert [t.id for t in plan.unshown] == [never.id, shown_last_week.id]
+    assert shown_tue.id not in [t.id for t in plan.unshown]
+
+
+def test_apply_weekly_unshown_decisions(vault, now):
+    a, b, c = (save(vault, x, date(2026, 11, 1)) for x in ("a", "b", "c"))
+    plan = prepare_weekly(vault, SUNDAY, FakeIndex(), FakeAdvisor(), 0.75)
+    rec = apply_weekly(vault, plan, Answers(unshown={a.id: "done", b.id: "let_go", c.id: "keep", "ghost": "done"}), now)
+    assert [load_thought(t.path).status for t in (a, b, c)] == ["done", "let_go", "open"]
+    assert [d for d in rec.decisions if d["kind"] == "unshown"] == [
+        {"kind": "unshown", "thought": a.id, "decision": "done"},
+        {"kind": "unshown", "thought": b.id, "decision": "let_go"},
+    ]
+
+
 def test_deferred_conflict_carries_new_thought_text(vault, now):
     new = save(vault, "leave the job", date(2026, 12, 15))
     write_daily(vault, DailyRecord(date(2026, 12, 15), now, None, None, [

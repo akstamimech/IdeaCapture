@@ -9,6 +9,7 @@ Pure: takes thoughts and urgencies, returns the day's cards in order.
   since the last check-in, then the thoughts gone longest without being shown.
 - Later (`later_until` after today) holds back someday and unrated thoughts, never soon or
   critical ones.
+- `again`: thoughts already on today's cards (a reopened check-in) come back first.
 """
 from __future__ import annotations
 
@@ -32,7 +33,7 @@ def _ignored_since(t: Thought) -> date:
 
 def select_cards(open_thoughts: list[Thought], urgency: dict[str, str], new_ids: set[str],
                  conflict_ids: set[str], today: date, max_cards: int = 5,
-                 max_extra_critical: int = 3) -> list[Thought]:
+                 max_extra_critical: int = 3, again: set[str] = frozenset()) -> list[Thought]:
     def level(t: Thought) -> str:
         return urgency.get(t.id) or "none"
 
@@ -53,6 +54,10 @@ def select_cards(open_thoughts: list[Thought], urgency: dict[str, str], new_ids:
                 chosen.add(t.id)
                 regular.append(t)
 
+    take_again = [t for t in by_age if t.id in again and level(t) != "critical"]
+    for t in take_again[:max_cards]:
+        chosen.add(t.id)
+        regular.append(t)
     take(t for t in by_age if t.id in new_ids and t.id in conflict_ids)
     take(t for t in by_age if level(t) == "soon")
     take(sorted((t for t in open_thoughts if t.id in new_ids), key=lambda t: t.created))

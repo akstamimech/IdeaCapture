@@ -70,3 +70,10 @@ def test_no_duplicates_and_empty_input():
     a = t("a", 0)
     assert ids(select_cards([a], {"a": "soon"}, {"a"}, {"a"}, TODAY)) == ["a"]
     assert select_cards([], {}, set(), set(), TODAY) == []
+
+
+def test_again_cards_come_first_and_ignore_later():
+    a = t("a", 1, later_until="2026-12-22", last_shown="2026-12-15")
+    old = [t(f"o{i}", 60 + i) for i in range(5)]
+    out = ids(select_cards(old + [a], {}, set(), set(), TODAY, again={"a"}))
+    assert out[0] == "a" and len(out) == 5

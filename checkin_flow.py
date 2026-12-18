@@ -31,6 +31,8 @@ from echoes import EchoIndex
 from vault import Thought, find_thought, iter_thoughts, load_thought, share_thought, update_thought
 
 STALLED_AFTER = timedelta(days=14)
+LATER = timedelta(days=7)
+CARD_DECISIONS = ("next", "done", "later", "let_go")
 NEW_WINDOW = timedelta(days=7)  # unchecked thoughts this recent count as new (weekends, missed days)
 
 
@@ -109,6 +111,7 @@ class Answers:
     stalled: dict[str, str] = field(default_factory=dict)
     personal: dict[str, str] = field(default_factory=dict)
     changes: dict[str, str] = field(default_factory=dict)  # setting -> confirm, drop or later
+    cards: dict[str, str] = field(default_factory=dict)    # thought id -> one of CARD_DECISIONS
 
 
 # ---------------------------------------------------------------------------
@@ -155,7 +158,9 @@ def prepare_daily(root: Path, today: date, index: EchoIndex, advisor: Advisor, t
     index.sync(shared)
     by_id = {t.id: t for t in shared}
     # New = not yet looked at by a check-in, from the last week: covers weekends and missed days.
-    todays = [t for t in shared if not t.meta.get("checked_on") and today - NEW_WINDOW < t.day <= today]
+    # Checked today still counts, so reopening today's check-in shows the same thing.
+    todays = [t for t in shared if t.meta.get("checked_on") in (None, "", today.isoformat())
+              and today - NEW_WINDOW < t.day <= today]
 
     echoes = []
     for t in todays:
@@ -163,6 +168,8 @@ def prepare_daily(root: Path, today: date, index: EchoIndex, advisor: Advisor, t
         if matches:
             echoes.append(EchoItem(t, matches, _let_go_dates(matches)))
 
+    existing = load_daily(root, today)
+    again = {str(d.get("thought")) for d in (existing.decisions if existing else []) if d.get("kind") == "card"}
     commitment = open_commitment(root, before=today)
     started = [t for t in shared if t.status == "started"]
     open_thoughts = [t for t in shared if t.status in OPEN]
@@ -184,7 +191,8 @@ def prepare_daily(root: Path, today: date, index: EchoIndex, advisor: Advisor, t
 
     new_ids = {t.id for t in todays}
     conflict_ids = {c.new_id for c in conflicts} & new_ids
-    chosen = select_cards(open_thoughts, {i: r.urgency for i, r in rating.items()}, new_ids, conflict_ids, today)
+    chosen = select_cards(open_thoughts, {i: r.urgency for i, r in rating.items()}, new_ids, conflict_ids, today,
+                          again=again)
     echo_by_id = {item.thought.id: item for item in echoes}
     cards = []
     for t in chosen:
@@ -202,7 +210,7 @@ def prepare_daily(root: Path, today: date, index: EchoIndex, advisor: Advisor, t
 
     commitment_thought = by_id.get(commitment.thought_id) if commitment and commitment.thought_id else None
     personal = [t for t in iter_thoughts(root, private=True) if t.day == today]
-    return DailyPlan(today, commitment, started, echoes, conflicts, personal, load_daily(root, today), todays,
+    return DailyPlan(today, commitment, started, echoes, conflicts, personal, existing, todays,
                      read.brief if read is not None and read.brief else None, cards, commitment_thought)
 
 
@@ -384,6 +392,31 @@ def _apply_next(shared: _Shared, answers: Answers, today: date) -> Commitment | 
                       answers.next_thought_id, today)
 
 
+CARD_STATUS = {"done": "done", "let_go": "let_go"}
+
+
+def _apply_cards(shared: _Shared, cards: list[Card], answers: Answers, today: date) -> list[dict]:
+    decisions = []
+    for card in cards:
+        tid = card.thought.id
+        if tid not in shared.by_id:
+            continue
+        fields: dict = {"last_shown": today.isoformat()}
+        decision = answers.cards.get(tid)
+        if decision not in CARD_DECISIONS:
+            decision = None
+        if decision in CARD_STATUS:
+            fields["status"] = CARD_STATUS[decision]
+        if decision == "later":
+            fields["later_until"] = (today + LATER).isoformat()
+        elif decision and shared.by_id[tid].meta.get("later_until"):
+            fields["later_until"] = None
+        shared.set(tid, **fields)
+        if decision:
+            decisions.append({"kind": "card", "thought": tid, "decision": decision})
+    return decisions
+
+
 def apply_daily(root: Path, plan: DailyPlan, answers: Answers, now: datetime) -> DailyRecord:
     today = plan.for_date
     shared = _Shared(root, today)
@@ -392,8 +425,9 @@ def apply_daily(root: Path, plan: DailyPlan, answers: Answers, now: datetime) ->
     decisions += _apply_conflicts(shared, plan.conflicts, answers)
     for t in plan.new:
         shared.set(t.id, checked_on=today.isoformat())
+    decisions += _apply_cards(shared, plan.cards, answers, today)
     _apply_personal(root, plan.personal, answers, today)
-    rec = DailyRecord(today, now, yesterday, _apply_next(shared, answers, today), decisions)
+    rec = DailyRecord(today, now, yesterday, _apply_next(shared, answers, today), decisions, plan.brief)
     write_daily(root, rec)
     return rec
 

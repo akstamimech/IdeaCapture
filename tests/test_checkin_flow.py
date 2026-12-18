@@ -268,6 +268,58 @@ def test_commitment_thought_is_found(vault, now):
     assert prepare_daily(vault, TODAY, FakeIndex(), FakeAdvisor(), 0.75).commitment_thought is None
 
 
+def test_card_decisions_update_thoughts(vault, now):
+    ts = {k: save(vault, k, date(2026, 12, 1)) for k in ("done", "let_go", "later", "next")}
+    plan = prepare_daily(vault, TODAY, FakeIndex(), FakeAdvisor(), 0.75)
+    rec = apply_daily(vault, plan, Answers(cards={t.id: k for k, t in ts.items()}), now)
+    fresh = {k: load_thought(t.path) for k, t in ts.items()}
+    assert fresh["done"].status == "done"
+    assert fresh["let_go"].status == "let_go"
+    assert fresh["later"].meta["later_until"] == "2026-12-22" and fresh["later"].status == "open"
+    assert fresh["next"].status == "open"
+    assert all(t.meta["last_shown"] == "2026-12-15" for t in fresh.values())
+    assert sorted((d["thought"], d["decision"]) for d in rec.decisions if d["kind"] == "card") == \
+        sorted((t.id, k) for k, t in ts.items())
+
+
+def test_redo_daily_keeps_one_record_with_latest_card_decisions(vault, now):
+    a = save(vault, "renew passport", date(2026, 12, 1))
+    b = save(vault, "learn dutch", date(2026, 12, 2))
+    others = [save(vault, f"old idea {i}", date(2026, 11, 1 + i)) for i in range(6)]
+    plan = prepare_daily(vault, TODAY, FakeIndex(), FakeAdvisor(), 0.75)
+    first = [c.thought.id for c in plan.cards]
+    answers = {i: "later" for i in first}
+    answers[first[0]] = "done"
+    apply_daily(vault, plan, Answers(cards=answers), now)
+
+    plan2 = prepare_daily(vault, TODAY, FakeIndex(), FakeAdvisor(), 0.75)
+    assert [c.thought.id for c in plan2.cards][:4] == first[1:]  # still-open cards come back first
+    assert {d["thought"]: d["decision"] for d in plan2.existing.decisions if d["kind"] == "card"} == answers
+    apply_daily(vault, plan2, Answers(cards={first[1]: "next"}), now)
+    assert len(list((vault / "checkins/daily").rglob("*.md"))) == 1
+    rec = load_daily(vault, TODAY)
+    assert [(d["thought"], d["decision"]) for d in rec.decisions if d["kind"] == "card"] == [(first[1], "next")]
+    assert not load_thought(find_thought(vault, first[1]).path).meta.get("later_until")
+
+
+def test_brief_is_saved_in_record(vault, now):
+    save(vault, "learn dutch", date(2026, 12, 2))
+    plan = prepare_daily(vault, TODAY, FakeIndex(), FakeAdvisor(read=NotesRead("Mostly Dutch.", {}, [], [])), 0.75)
+    assert apply_daily(vault, plan, Answers(), now).brief == "Mostly Dutch."
+    assert load_daily(vault, TODAY).brief == "Mostly Dutch."
+
+
+def test_card_answer_for_unknown_id_is_ignored(vault, now):
+    a = save(vault, "learn dutch", date(2026, 12, 2))
+    other = save(vault, "not on a card", date(2026, 12, 2))
+    plan = prepare_daily(vault, TODAY, FakeIndex(), FakeAdvisor(), 0.75)
+    plan.cards = [c for c in plan.cards if c.thought.id == a.id]
+    rec = apply_daily(vault, plan, Answers(cards={"ghost": "done", other.id: "done", a.id: "bogus"}), now)
+    assert load_thought(other.path).status == "open" and "last_shown" not in load_thought(other.path).meta
+    assert load_thought(a.path).status == "open" and load_thought(a.path).meta["last_shown"] == "2026-12-15"
+    assert [d for d in rec.decisions if d["kind"] == "card"] == []
+
+
 def test_prepare_weekly_finds_stalled_and_circling(vault, now):
     old = update_thought(save(vault, "old start", date(2026, 11, 1)), today=date(2026, 11, 30), status="started")
     fresh = update_thought(save(vault, "fresh start", date(2026, 11, 1)), today=date(2026, 12, 10), status="started")

@@ -50,16 +50,26 @@ The first voice note downloads the Whisper speech model once (about 500 MB for `
 
 - **Daily, weekdays at 18:00, 1 to 2 minutes.** It opens by itself and stays on top until
   answered. You can snooze it once for an hour. If your PC was off or asleep, it opens when
-  you're back that evening. It asks:
-  1. Whether you did your last one thing (yes, partly or no).
-  2. About new ideas since your last check-in (up to a week back, so weekends count) that
-     echo earlier ones (start, later, let go), and ones that
-     contradict a direction you've set, with Claude's advice.
-  3. Your next one thing, which Claude can make concrete.
-  4. Today's personal thoughts: keep private, share with Claude, or let go.
+  you're back that evening. Claude reads all your open shared notes once (up to 80, the
+  urgent ones first), then the check-in shows:
+  1. A short brief of what you've been thinking about.
+  2. Whether you did your last one thing (yes, partly or no), and which note it came from.
+  3. Up to five of your notes as cards, plus any critical ones (at most three more). Notes
+     Claude rates *soon* come first, then new ones since your last check-in (up to a week
+     back, so weekends count), then the ones you haven't seen for longest. Each card shows
+     Claude's take, why it's urgent, earlier notes like it, notes it could go together with,
+     and anything it contradicts. Each ends in a decision: **Make it my next thing**,
+     **Done already**, **Later** (back in 7 days; never quiets a soon or critical note) or
+     **Let go**.
+  4. Your next one thing, which Claude can make concrete.
+  5. Today's personal thoughts: keep private, share with Claude, or let go.
+
+  Without a connection there is no brief, and the cards are picked from the ratings Claude
+  gave last time.
 - **Weekly review, Sundays at 18:00, about 5 minutes.** One line on your direction, ideas
-  circling all week, started ideas that stalled, conflicts you left for Sunday, and every
-  personal thought still private.
+  circling all week, started ideas that stalled, conflicts you left for Sunday, the open
+  notes the daily cards didn't reach this week (keep, done or let go), and every personal
+  thought still private.
 - **Anytime:** **Win+Alt+C** or "Check in now" in the tray. It closes without saving if you
   change your mind, and reopening today's check-in lets you change your answers.
 
@@ -93,7 +103,8 @@ app after changing it.
 - `checkin_time`, `checkin_days`, `weekly_day`: when check-ins open.
 - `anthropic_api_key`: stays on this PC, never written to the vault. The `ANTHROPIC_API_KEY`
   environment variable works too.
-- `daily_model`, `weekly_model`: the Claude models used.
+- `daily_model`, `weekly_model`, `read_model`: the Claude models used (`read_model` reads
+  your open notes for the daily check-in).
 - `echo_threshold`: how alike two ideas must be (0 to 1) to count as one coming back.
 - `whisper_model`, `whisper_language`, `keep_audio`, `unload_voice_model_after_minutes`,
   `tray_icon`: as before.

@@ -65,8 +65,9 @@ def apply_theme(root, dark: bool | None = None) -> "Palette":
         pass
     try:
         import sv_ttk
-        if sv_ttk.get_theme(root) != palette.name:
-            sv_ttk.set_theme(palette.name, root)
+        main = root._root()  # sv-ttk wants the Tk instance; the ttk theme is shared by all windows
+        if sv_ttk.get_theme(main) != palette.name:
+            sv_ttk.set_theme(palette.name, main)
     except Exception as e:  # missing package or an old Tk: own palette only
         logging.debug("sv-ttk not used: %s", type(e).__name__)
     root.configure(background=palette.bg)

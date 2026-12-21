@@ -260,7 +260,7 @@ def all_text(widget):
         try:
             out.append(child.cget("text"))
         except tk.TclError:
-            pass
+            out.append(getattr(child, "label", "") or "")  # chips draw their label on a canvas
         out.extend(all_text(child))
     return [t for t in out if t]
 
@@ -392,3 +392,75 @@ def test_picking_a_cards_note_on_next_screen_marks_the_card(root):
     w.finish()
     a = got["done"][0]
     assert a.cards["t1"] == "later" and a.next_thought_id is None
+
+
+# -- the Windows 11 look ----------------------------------------------------------------------
+
+def full_weekly():
+    from advisor import Conflict as C
+    s1 = thought("s1", "stalled idea", "started", day=1)
+    s1.meta["status_changed"] = "2026-12-01"
+    plan = WeeklyPlan("2026-W51", date(2026, 12, 20), Commitment("spike", "Run the spike", None, date(2026, 12, 19)),
+                      "Drones first", [thought("g1", "geometric control", "started")],
+                      [EchoItem(thought("c1", "circling idea"), [(thought("e1", "earlier"), 0.9)], {})],
+                      [s1], [C("n1", "thought:o1", "old way", "Lean new", "new way")],
+                      [thought("p1", "private note")], None)
+    plan.held_changes = [("checkin_time", "Check-in time from 18:00 to 21:00", "2026-12-16")]
+    plan.unshown = [thought(f"u{i}", f"unshown note {i}", day=1 + i) for i in range(6)]
+    return plan
+
+
+def test_did_you_has_no_answer_preselected(root):
+    w, _ = make(root, full_daily())
+    w.go(1)
+    assert w.current == "yesterday"
+    row = w.chip_rows["result"]
+    assert not any(c.selected for c in row.chips.values())
+    row.pick("yes")
+    assert w.result_var.get() == "yes" and row.chips["yes"].selected
+
+
+def test_progress_dots_follow_screens(root):
+    w, _ = make(root, full_daily())
+    assert (w.dots.count, w.dots.index) == (len(w.screens), 0)
+    w.go(1)
+    assert w.dots.index == 1
+
+
+def test_dark_mode_applies_dark_palette(root, monkeypatch):
+    import theme
+    monkeypatch.setattr(theme, "detect_dark", lambda: True)
+    w, _ = make(root, full_daily())
+    assert w.palette is theme.DARK
+    assert w.cget("background") == theme.DARK.bg
+
+
+def test_weekly_lists_use_chips(root):
+    w, _ = make(root, full_weekly())
+    w.index = w.screens.index("stalled")
+    w._show()
+    assert w.chip_rows["stalled:s1"].is_selected("later")
+    w.index = w.screens.index("unshown")
+    w._show()
+    assert w.chip_rows["unshown:u0"].is_selected("keep")
+    w.index = w.screens.index("personal")
+    w._show()
+    assert w.chip_rows["personal:p1"].is_selected("keep")
+    w.index = w.screens.index("decisions")
+    w._show()
+    assert w.chip_rows["echo:c1"].is_selected("later")
+    assert w.chip_rows["conflict:n1|thought:o1"].is_selected("defer")
+
+
+@pytest.mark.parametrize("plan_name", ["daily", "weekly"])
+def test_every_screen_fits_at_150_percent(root, plan_name):
+    root.tk.call("tk", "scaling", 2.0)
+    plan = full_daily() if plan_name == "daily" else full_weekly()
+    w, _ = make(root, plan)
+    for i in range(len(w.screens)):
+        w.index = i
+        w._show()
+        for _ in range(3):
+            root.update()
+        assert w.winfo_height() <= 720, w.current
+        assert w.next_button.winfo_rooty() + w.next_button.winfo_height() <= w.winfo_rooty() + w.winfo_height()

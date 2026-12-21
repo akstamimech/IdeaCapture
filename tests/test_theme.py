@@ -76,3 +76,15 @@ def test_apply_theme_uses_detection(root, monkeypatch):
     assert apply_theme(root) is DARK
     monkeypatch.setattr(theme, "detect_dark", lambda: False)
     assert apply_theme(root) is LIGHT
+
+
+@needs_display
+def test_apply_theme_on_a_toplevel_themes_ttk(root):
+    pytest.importorskip("sv_ttk")
+    from tkinter import ttk
+    win = tk.Toplevel(root)
+    apply_theme(win, dark=True)
+    assert ttk.Style(root).theme_use() == "sun-valley-dark"
+    assert win.cget("background") == DARK.bg
+    apply_theme(win, dark=False)
+    assert ttk.Style(root).theme_use() == "sun-valley-light"

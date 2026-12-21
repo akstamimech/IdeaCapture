@@ -417,11 +417,7 @@ def start_tray(events: queue.Queue, hotkey: str, checkin_hotkey: str):
 # The popup
 # ---------------------------------------------------------------------------
 
-BG = "#f7f7f5"
-INK = "#1f1f1f"
-QUIET = "#6b6b6b"
-ACCENT = "#3b5bdb"
-HINT = "Enter save  ·  Shift+Enter new line  ·  Ctrl+R voice  ·  Esc hide"
+HINT = "Enter saves  ·  Ctrl+R voice  ·  Ctrl+P personal"
 
 
 class CaptureApp:
@@ -443,44 +439,50 @@ class CaptureApp:
 
         self.root = root = tk.Tk()
         root.title(APP_NAME)
-        root.configure(bg=BG)
+        from theme import apply_theme, font
+        from widgets import MicButton, RoundedBox, scaled
+
+        self.palette = p = apply_theme(root)  # light or dark, read once at start
+        self.mic_state = "idle"
         root.resizable(False, False)
         root.attributes("-topmost", True)
         root.protocol("WM_DELETE_WINDOW", self.hide)
 
-        frame = tk.Frame(root, bg=BG, padx=18, pady=14)
+        frame = tk.Frame(root, bg=p.bg, padx=scaled(root, 20), pady=scaled(root, 16))
         frame.pack(fill="both", expand=True)
-        title_row = tk.Frame(frame, bg=BG)
+        title_row = tk.Frame(frame, bg=p.bg)
         title_row.pack(fill="x")
-        tk.Label(
-            title_row, text="What's the idea?", bg=BG, fg=INK, font=("Segoe UI", 12, "bold")
-        ).pack(side="left")
-        self.private_label = tk.Label(title_row, text="", bg=BG, fg="#7048e8", font=("Segoe UI", 9, "bold"))
+        tk.Label(title_row, text="What's the idea?", bg=p.bg, fg=p.ink, font=font("title")).pack(side="left")
+        self.private_label = tk.Label(title_row, text="", bg=p.bg, fg=p.personal, font=font("small") + ("bold",))
         self.private_label.pack(side="right")
 
+        tk.Frame(frame, bg=p.bg, width=scaled(root, 520), height=0).pack()  # keeps a comfortable width
+        self.text_box = RoundedBox(frame, p, bg=p.bg, pad=10)
+        self.text_box.pack(fill="both", pady=(scaled(root, 10), scaled(root, 10)))
         self.text = tk.Text(
-            frame, width=62, height=6, wrap="word", font=("Segoe UI", 11), undo=True,
-            relief="flat", padx=10, pady=8, bg="white", fg=INK, insertbackground=INK,
-            highlightthickness=1, highlightbackground="#d9d9d6", highlightcolor=ACCENT,
+            self.text_box.inner, width=58, height=6, wrap="word", font=font("body"), undo=True,
+            relief="flat", bd=0, padx=2, pady=2, bg=p.surface, fg=p.ink, insertbackground=p.ink,
+            highlightthickness=0,
         )
-        self.text.pack(fill="both", pady=(8, 10))
+        self.rec_btn = MicButton(self.text_box.inner, p, self.toggle_record)
+        self.rec_btn.pack(side="right", anchor="n", padx=(scaled(root, 8), 0))  # packed first so it keeps its room
+        self.text.pack(side="left", fill="both", expand=True)
 
-        row = tk.Frame(frame, bg=BG)
+        row = tk.Frame(frame, bg=p.bg)
         row.pack(fill="x")
-        self.status = tk.Label(row, text=HINT, bg=BG, fg=QUIET, font=("Segoe UI", 9), anchor="w")
+        self.status = tk.Label(row, text=HINT, bg=p.bg, fg=p.ink, font=font("small"), anchor="w")
         self.status.pack(side="left", fill="x", expand=True)
-        self.save_btn = tk.Button(row, text="Save", width=8, command=self.save, relief="flat",
-                                  bg=ACCENT, fg="white", activebackground="#304cbb",
-                                  activeforeground="white", font=("Segoe UI", 10))
+        self.save_btn = tk.Button(row, text="Save", command=self.save, relief="flat", bd=0,
+                                  bg=p.accent, fg=p.accent_ink, activebackground=p.accent,
+                                  activeforeground=p.accent_ink, font=font("body"), cursor="hand2",
+                                  padx=scaled(root, 18), pady=scaled(root, 5), highlightthickness=0)
         self.save_btn.pack(side="right")
-        self.rec_btn = tk.Button(row, text="Record", width=8, command=self.toggle_record,
-                                 relief="flat", bg="#e9e9e6", fg=INK, font=("Segoe UI", 10))
-        self.rec_btn.pack(side="right", padx=(0, 8))
 
         where = vault_note or f"Saving to {self.vault}"
-        tk.Label(frame, text=where, bg=BG, fg=QUIET, font=("Segoe UI", 8), anchor="w").pack(
-            fill="x", pady=(8, 0)
+        tk.Label(frame, text=where, bg=p.bg, fg=p.quiet, font=font("small"), anchor="w").pack(
+            fill="x", pady=(scaled(root, 8), 0)
         )
+        self.text.bind("<<Modified>>", self._typing, add="+")
 
         self.text.bind("<Return>", self.save)
         self.text.bind("<Shift-Return>", lambda e: None)  # falls through to a new line
@@ -537,6 +539,7 @@ class CaptureApp:
                     self.on_transcribed(payload)
                 elif kind == "status":
                     self.transcribing = False
+                    self.set_mic("idle")
                     self.set_status(payload)
                 elif kind == "error":
                     self.show()
@@ -552,11 +555,28 @@ class CaptureApp:
         self.root.after(60_000, self.idle_check)
 
     def set_status(self, message: str, error: bool = False):
-        self.status.config(text=message, fg="#c92a2a" if error else QUIET)
+        p = self.palette
+        self.status.config(text=message, fg=p.warn if error else (p.ink if message == HINT else p.quiet))
+        if message == HINT:
+            self._typing()
+
+    def _typing(self, event=None):
+        """The hint steps back once there's something in the box."""
+        if event is not None:
+            self.text.edit_modified(False)  # re-arm <<Modified>> for the next change
+        if self.status.cget("text") == HINT:
+            empty = not self.text.get("1.0", "end").strip()
+            self.status.config(fg=self.palette.ink if empty else self.palette.quiet)
+
+    def set_mic(self, state: str) -> None:
+        self.mic_state = state
+        self.rec_btn.set_state(state)
 
     def toggle_private(self, event=None):
         self.private = not self.private
-        self.private_label.config(text="Personal: not shared with Claude" if self.private else "")
+        p = self.palette
+        self.private_label.config(text="Personal · not shared with Claude" if self.private else "")
+        self.text_box.set_border(p.personal if self.private else p.border)
         return "break"
 
     # -- check-ins ------------------------------------------------------------
@@ -588,17 +608,29 @@ class CaptureApp:
 
     def start_checkin(self, kind: str, forced: bool):
         tk = self.tk
+        from theme import apply_theme, font
+        from widgets import Spinner, scaled
+
         win = tk.Toplevel(self.root)
         win.title("Check-in")
-        win.configure(bg=BG)
+        p = apply_theme(win)
         win.attributes("-topmost", True)
         # A forced check-in can't be dismissed; an on-demand one can be cancelled while it prepares.
         win.protocol("WM_DELETE_WINDOW", (lambda: None) if forced else self._cancel_preparing)
-        tk.Label(win, text="Preparing your check-in…", bg=BG, fg=INK, font=("Segoe UI", 11),
-                 padx=28, pady=20).pack()
+        has_key = bool((self.cfg.get("anthropic_api_key") or "").strip() or os.environ.get("ANTHROPIC_API_KEY"))
+        text = "Reading your notes…" if kind == "daily" and has_key else "Preparing your check-in…"
+        row = tk.Frame(win, bg=p.bg, padx=scaled(win, 28), pady=scaled(win, 22))
+        row.pack()
+        self.preparing_spinner = Spinner(row, p, bg=p.bg)
+        self.preparing_spinner.pack(side="left", padx=(0, scaled(win, 12)))
+        self.preparing_spinner.start()
+        self.preparing_label = tk.Label(row, text=text, bg=p.bg, fg=p.ink, font=font("body"))
+        self.preparing_label.pack(side="left")
         if not forced:
-            tk.Button(win, text="Cancel", command=self._cancel_preparing, relief="flat", bg="#e9e9e6",
-                      fg=INK, font=("Segoe UI", 10)).pack(pady=(0, 14))
+            tk.Button(win, text="Cancel", command=self._cancel_preparing, relief="flat", bd=0, bg=p.chip,
+                      fg=p.chip_ink, activebackground=p.chip, activeforeground=p.chip_ink, font=font("body"),
+                      padx=scaled(win, 16), pady=scaled(win, 4), highlightthickness=0,
+                      cursor="hand2").pack(pady=(0, scaled(win, 16)))
         win.update_idletasks()
         x = (win.winfo_screenwidth() - win.winfo_reqwidth()) // 2
         win.geometry(f"+{x}+{win.winfo_screenheight() // 3}")
@@ -649,6 +681,9 @@ class CaptureApp:
 
     def _close_preparing(self):
         if self.preparing is not None:
+            spinner = getattr(self, "preparing_spinner", None)
+            if spinner is not None:
+                spinner.stop()
             try:
                 self.preparing.destroy()
             except Exception:
@@ -733,7 +768,7 @@ class CaptureApp:
     def hide(self):
         if self.recorder.active:
             self.recorder.stop()  # an unfinished recording is discarded
-            self.rec_btn.config(text="Record")
+            self.set_mic("idle")
         self.set_status(HINT)
         self.root.withdraw()  # the typed draft stays for next time
 
@@ -755,11 +790,12 @@ class CaptureApp:
             return "break"
         if self.recorder.active:
             audio = self.recorder.stop()
-            self.rec_btn.config(text="Record")
+            self.set_mic("idle")
             if len(audio) < SAMPLE_RATE * 0.3:
                 self.set_status("Too short, nothing recorded")
                 return "break"
             self.transcribing = True
+            self.set_mic("transcribing")
             loading = not self.transcriber.ready.is_set()
             self.set_status("Loading voice model, then transcribing…" if loading else "Transcribing…")
             threading.Thread(target=self._transcribe_worker, args=(audio,), daemon=True).start()
@@ -772,7 +808,7 @@ class CaptureApp:
                 logging.exception("Microphone error")
                 self.set_status(f"Microphone error: {exc}", error=True)
                 return "break"
-            self.rec_btn.config(text="Stop")
+            self.set_mic("recording")
             self.set_status("Listening… press Ctrl+R to stop")
         return "break"
 
@@ -788,6 +824,7 @@ class CaptureApp:
         import numpy as np
 
         self.transcribing = False
+        self.set_mic("idle")
         if not result["text"]:
             self.set_status("Didn't catch any words, try again")
             return

@@ -254,3 +254,33 @@ class ScrollArea(tk.Frame):
     def _wheel(self, event):
         if self.winfo_exists():
             self.canvas.yview_scroll(int(-event.delta / 120), "units")
+
+
+class MicButton(tk.Canvas):
+    """A round microphone button. States: idle, recording (warn colour), transcribing (quiet)."""
+
+    def __init__(self, master, palette: Palette, command: Callable[[], None], size: int = 32,
+                 bg: str | None = None):
+        self.palette, self.state = palette, "idle"
+        self.fill = palette.chip
+        self.px = scaled(master, size)
+        super().__init__(master, width=self.px, height=self.px, bg=bg or palette.surface,
+                         highlightthickness=0, bd=0, cursor="hand2")
+        self.bind("<Button-1>", lambda e: command())
+        self.set_state("idle")
+
+    def set_state(self, state: str) -> None:
+        p = self.palette
+        self.state = state
+        self.fill = {"recording": p.warn, "transcribing": p.quiet}.get(state, p.chip)
+        ink = p.chip_ink if state == "idle" else p.surface
+        s = self.px
+        self.delete("all")
+        self.create_oval(1, 1, s - 1, s - 1, fill=self.fill, outline=self.fill)
+        w = max(2, s // 14)
+        # capsule, cradle and stand of a microphone
+        rounded_rect(self, s * 0.41, s * 0.22, s * 0.59, s * 0.56, s * 0.09, fill=ink, outline=ink)
+        self.create_arc(s * 0.32, s * 0.30, s * 0.68, s * 0.66, start=200, extent=140, style="arc",
+                        outline=ink, width=w)
+        self.create_line(s * 0.5, s * 0.66, s * 0.5, s * 0.76, fill=ink, width=w)
+        self.create_line(s * 0.4, s * 0.77, s * 0.6, s * 0.77, fill=ink, width=w)

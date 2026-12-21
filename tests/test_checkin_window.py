@@ -185,6 +185,7 @@ def test_navigation_moves_between_screens(root):
     assert w.current == "yesterday"
     w.go(1)
     assert w.current == "cards"
+    w.go(1)  # second note
     w.go(1)
     w.go(1)
     assert w.current == "personal"
@@ -271,12 +272,15 @@ def test_daily_screens_with_brief_and_cards(root):
     w.go(2)
     assert w.current == "cards"
     text = " ".join(all_text(w.body))
-    for expected in ("dutch lessons", "Tuesday 15 December", "Soon: Course starts in January",
+    for expected in ("Note 1 of 2", "dutch lessons", "Tuesday 15 December", "Soon: Course starts in January",
                      "Book a trial lesson first", "learn dutch", "2026-12-01", "Could go together with",
-                     "both change your evenings", "stay at the job", "Lean towards the new one.",
-                     "Make it my next thing", "Done already", "Later", "Let go"):
+                     "both change your evenings", "Make it my next thing", "Done already", "Later", "Let go"):
         assert expected in text, expected
-    assert "None:" not in text
+    assert "None:" not in text and "stay at the job" not in text
+    w.go(1)
+    text = " ".join(all_text(w.body))
+    for expected in ("Note 2 of 2", "leave the job", "stay at the job", "Lean towards the new one."):
+        assert expected in text, expected
 
 
 def test_daily_without_brief_or_cards_skips_those_screens(root):
@@ -343,20 +347,6 @@ def test_weekly_unshown_screen_and_answers(root):
     w.next_var.set("x")
     w.finish()
     assert got["done"][0].unshown == {"u1": "keep", "u2": "done"}
-
-
-def test_cards_screen_fits_at_high_dpi(root):
-    root.tk.call("tk", "scaling", 2.0)
-    cards = [card(thought(f"c{i}", f"open idea number {i} with a longer title"), "soon", "reason", "take")
-             for i in range(8)]
-    w, _ = make(root, empty_daily(cards=cards))
-    assert w.current == "cards"
-    for _ in range(5):
-        root.update()
-    area = w.body.winfo_children()[0]
-    region = [int(float(v)) for v in area.canvas.cget("scrollregion").split()]
-    assert region[3] > area.canvas.winfo_height()  # scrolls instead of growing past the screen
-    assert w.next_button.winfo_rooty() + w.next_button.winfo_height() <= w.winfo_rooty() + w.winfo_height()
 
 
 def test_next_card_moved_to_done_is_no_longer_the_next_thing(root):
@@ -464,3 +454,81 @@ def test_every_screen_fits_at_150_percent(root, plan_name):
             root.update()
         assert w.winfo_height() <= 720, w.current
         assert w.next_button.winfo_rooty() + w.next_button.winfo_height() <= w.winfo_rooty() + w.winfo_height()
+
+
+# -- one note card at a time ------------------------------------------------------------------
+
+def to_cards(w):
+    w.index = w.screens.index("cards")
+    w.card_index = 0
+    w._show()
+
+
+def test_cards_one_at_a_time(root):
+    w, _ = make(root, full_daily())
+    to_cards(w)
+    assert w.card_label.cget("text") == "Note 1 of 2"
+    w.go(1)
+    assert w.current == "cards" and w.card_label.cget("text") == "Note 2 of 2"
+    w.go(1)
+    assert w.current == "next"
+    w.go(-1)
+    assert w.current == "cards" and w.card_label.cget("text") == "Note 2 of 2"
+
+
+def test_decision_chip_click_advances(root):
+    w, _ = make(root, full_daily())
+    to_cards(w)
+    w.chip_rows["card:t1"].pick("done")
+    root.update()
+    assert w.card_label.cget("text") == "Note 2 of 2"
+    assert w.card_vars["t1"].get() == "done"
+
+
+def test_card_with_conflict_does_not_auto_advance(root):
+    w, _ = make(root, full_daily())
+    to_cards(w)
+    w.go(1)
+    w.chip_rows["card:t2"].pick("let_go")
+    root.update()
+    assert w.current == "cards" and w.card_label.cget("text") == "Note 2 of 2"
+    assert w.conflict_vars[("t2", "thought:o1")].get() == "defer"
+
+
+def test_back_from_first_note_goes_to_previous_screen(root):
+    w, _ = make(root, full_daily())
+    to_cards(w)
+    w.go(-1)
+    assert w.current == "yesterday"
+    w.go(1)
+    assert w.current == "cards" and w.card_label.cget("text") == "Note 1 of 2"
+
+
+def test_prefilled_answers_show_and_do_not_advance(root):
+    plan = full_daily()
+    plan.existing = DailyRecord(TODAY, datetime(2026, 12, 15, 18, 10, tzinfo=TZ), {"result": "yes"}, None,
+                                [{"kind": "card", "thought": "t1", "decision": "done"}])
+    w, _ = make(root, plan, forced=False)
+    to_cards(w)
+    root.update()
+    assert w.chip_rows["card:t1"].is_selected("done")
+    assert w.card_label.cget("text") == "Note 1 of 2"
+
+
+def test_long_card_fits_at_150_percent(root):
+    root.tk.call("tk", "scaling", 2.0)
+    others = [thought(f"r{i}", f"related idea {i} " * 6) for i in range(3)]
+    conflict = Conflict("big", "thought:o1", "the opposite plan " * 8, "Some advice " * 10, "x")
+    big = card(thought("big", "word " * 120), "critical", "Because " * 12, "A take " * 15,
+               related=[(o, "similar") for o in others], conflicts=[conflict], together=others[:2], why="why " * 8)
+    w, _ = make(root, empty_daily(cards=[big]))
+    for _ in range(5):
+        root.update()
+    assert w.current == "cards"
+    assert w.winfo_height() <= 720
+    assert w.next_button.winfo_rooty() + w.next_button.winfo_height() <= w.winfo_rooty() + w.winfo_height()
+    chips = w.chip_rows["card:big"]
+    assert chips.winfo_rooty() + chips.winfo_height() <= w.next_button.winfo_rooty()
+    area = w.card_area
+    region = [int(float(v)) for v in area.canvas.cget("scrollregion").split()]
+    assert region[3] > area.canvas.winfo_height()

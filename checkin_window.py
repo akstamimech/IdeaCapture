@@ -21,6 +21,7 @@ from widgets import ChipRow, Dots, RoundedBox, ScrollArea, scaled
 WRAP = 520       # text width at 100% scaling
 CARD_WRAP = 480
 LIST_HEIGHT = 300
+CARD_HEIGHT = 250
 
 TITLES = {
     "brief": "What you've been thinking about",
@@ -82,6 +83,7 @@ class CheckinWindow(tk.Toplevel):
 
         self.screens = self._screen_list()
         self.index = 0
+        self.card_index = 0  # the cards screen shows one note at a time
 
         # -- chrome -------------------------------------------------------------
         self.title("Weekly review" if self.weekly else "Daily check-in")
@@ -238,11 +240,22 @@ class CheckinWindow(tk.Toplevel):
         return self.screens[self.index]
 
     def go(self, delta: int) -> None:
+        if self.current == "cards" and 0 <= self.card_index + delta < len(self._cards()):
+            self.card_index += delta
+            self._show()
+            return
         if delta > 0 and self.index == len(self.screens) - 1:
             self.finish()
             return
         self.index = max(0, min(len(self.screens) - 1, self.index + delta))
+        if self.current == "cards":
+            self.card_index = 0 if delta > 0 else len(self._cards()) - 1
         self._show()
+
+    def _decided(self, c) -> None:
+        """A decision chip was clicked: move on, unless the note has a conflict still to look at."""
+        if not c.conflicts:
+            self.after_idle(lambda: self.winfo_exists() and self.current == "cards" and self.go(1))
 
     def _show(self) -> None:
         for child in self.body.winfo_children():
@@ -352,12 +365,17 @@ class CheckinWindow(tk.Toplevel):
             self._conflict_choice(card, conflict)
 
     def _screen_cards(self, body):
-        inner = self._list(body)
-        for c in self._cards():
-            card = self._card(inner)
-            self._card_content(card, c)
-            self._chips(card, f"card:{c.thought.id}", self.card_vars[c.thought.id], CARD_OPTIONS).pack(
-                fill="x", pady=(scaled(self, 8), 0))
+        cards = self._cards()
+        self.card_index = max(0, min(self.card_index, len(cards) - 1))
+        c = cards[self.card_index]
+        self.card_label = self._quiet(body, f"Note {self.card_index + 1} of {len(cards)}", wrap=WRAP)
+        self.card_label.pack(fill="x", pady=(0, scaled(self, 6)))
+        # Long notes scroll inside the area; the decision stays in view below it.
+        self.card_area = ScrollArea(body, self.palette, CARD_HEIGHT)
+        self.card_area.pack(fill="both", expand=True)
+        self._card_content(self._card(self.card_area.inner), c)
+        self._chips(body, f"card:{c.thought.id}", self.card_vars[c.thought.id], CARD_OPTIONS,
+                    on_pick=lambda _v, c=c: self._decided(c)).pack(fill="x", pady=(scaled(self, 8), 0))
 
     def _screen_unshown(self, body):
         self._quiet(body, "Open notes the daily check-ins didn't get to this week.", wrap=WRAP).pack(

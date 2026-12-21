@@ -108,3 +108,15 @@ def test_scroll_area_wheel_binding_does_not_pile_up(root):
         a.event_generate("<Enter>")
         a.destroy()
     assert root.bind_all("<MouseWheel>") == ""
+
+
+def test_scrollbar_only_when_content_overflows(root):
+    a = ScrollArea(root, LIGHT, 200)
+    a.pack()
+    tk.Label(a.inner, text="short").pack()
+    root.update()
+    assert not a.bar.winfo_ismapped()
+    for i in range(30):
+        tk.Label(a.inner, text=f"line {i}").pack()
+    root.update()
+    assert a.bar.winfo_ismapped()

@@ -224,16 +224,26 @@ class ScrollArea(tk.Frame):
         super().__init__(master, bg=bg)
         self.canvas = tk.Canvas(self, bg=bg, highlightthickness=0, height=scaled(self, height))
         self.bar = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
+        self._bar_shown = False
         self.inner = tk.Frame(self.canvas, bg=bg)
-        self.inner.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
+        self.inner.bind("<Configure>", lambda e: self._update())
         window = self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
-        self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(window, width=e.width))
+        self.canvas.bind("<Configure>", lambda e: (self.canvas.itemconfigure(window, width=e.width), self._update()))
         self.canvas.configure(yscrollcommand=self.bar.set)
         self.canvas.pack(side="left", fill="both", expand=True)
-        self.bar.pack(side="right", fill="y")
         self.bind("<Enter>", lambda e: self.bind_all("<MouseWheel>", self._wheel))
         self.bind("<Leave>", lambda e: self._unbind())
         self.bind("<Destroy>", lambda e: self._unbind() if e.widget is self else None, add="+")
+
+    def _update(self):
+        self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+        overflow = self.inner.winfo_reqheight() > int(self.canvas["height"])
+        if overflow != self._bar_shown:
+            self._bar_shown = overflow
+            if overflow:
+                self.bar.pack(side="right", fill="y", before=self.canvas)
+            else:
+                self.bar.pack_forget()
 
     def _unbind(self):
         try:

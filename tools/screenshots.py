@@ -20,6 +20,8 @@ from PIL import ImageGrab  # noqa: E402
 
 import theme  # noqa: E402
 
+BASE_SCALING = None  # the display's own scaling, read from the first window
+
 
 def grab(widget, root, path: Path) -> None:
     for _ in range(10):
@@ -35,12 +37,15 @@ def checkin_screens(out: Path, mode: str, scale: str) -> int:
     from checkin_window import CheckinWindow
     from test_checkin_window import full_daily, full_weekly
 
+    global BASE_SCALING
     count = 0
     for kind, plan in (("daily", full_daily()), ("weekly", full_weekly())):
         root = tk.Tk()
         root.withdraw()
-        if scale == "150":
-            root.tk.call("tk", "scaling", 2.0)
+        # Tk keeps the scaling per display, so it carries over between windows: always set it.
+        if BASE_SCALING is None:
+            BASE_SCALING = float(root.tk.call("tk", "scaling"))
+        root.tk.call("tk", "scaling", 2.0 if scale == "150" else BASE_SCALING)
         w = CheckinWindow(root, plan, forced=True, can_snooze=True, on_done=lambda a: True,
                           on_snooze=lambda: None, make_step=lambda t, i: t)
         w.geometry("+0+0")

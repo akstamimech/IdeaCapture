@@ -6,3 +6,5 @@ pillow
 pyyaml
 fastembed
 anthropic
+sv-ttk==2.6.1
+darkdetect==0.8.0

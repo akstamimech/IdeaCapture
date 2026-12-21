@@ -2,6 +2,7 @@
 and a scrolling area. Plain Tk underneath, so they open as fast as the old widgets."""
 from __future__ import annotations
 
+import time
 import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import ttk
@@ -69,8 +70,12 @@ class ChipRow(tk.Frame):
     `pick`) calls on_pick, so answers filled in by code never trigger it."""
 
     def __init__(self, master, var: tk.StringVar, options: list[tuple[str, str]], palette: Palette,
-                 on_pick: Callable[[str], None] | None = None, width: int = 520, bg: str | None = None):
+                 on_pick: Callable[[str], None] | None = None, width: int = 520, bg: str | None = None,
+                 settle: float = 0.0):
         bg = bg or palette.surface
+        # Clicks in the first `settle` seconds are ignored: the second click of a double-click
+        # must not answer a row that has only just appeared under the pointer.
+        self._ready_at = time.monotonic() + settle
         super().__init__(master, bg=bg)
         self.var, self.on_pick = var, on_pick
         self.chips: dict[str, Chip] = {}
@@ -113,6 +118,8 @@ class ChipRow(tk.Frame):
             chip.set_selected(value == current)
 
     def pick(self, value: str) -> None:
+        if time.monotonic() < self._ready_at:
+            return
         self.var.set(value)
         if self.on_pick is not None:
             self.on_pick(value)

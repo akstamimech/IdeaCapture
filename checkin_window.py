@@ -22,6 +22,8 @@ WRAP = 520       # text width at 100% scaling
 CARD_WRAP = 480
 LIST_HEIGHT = 300
 CARD_HEIGHT = 250
+SETTLE = 0.4      # seconds a new note's chips ignore clicks (double-click guard)
+TASKBAR, TITLE_BAR, MARGIN = 48, 32, 8  # at 100% scaling
 
 TITLES = {
     "brief": "What you've been thinking about",
@@ -84,6 +86,7 @@ class CheckinWindow(tk.Toplevel):
         self.screens = self._screen_list()
         self.index = 0
         self.card_index = 0  # the cards screen shows one note at a time
+        self._auto_advanced = False
 
         # -- chrome -------------------------------------------------------------
         self.title("Weekly review" if self.weekly else "Daily check-in")
@@ -205,9 +208,9 @@ class CheckinWindow(tk.Toplevel):
     def _quiet(self, parent, text, wrap=CARD_WRAP, **kw):
         return self._label(parent, text, role="small", fg=self.palette.quiet, wrap=wrap, **kw)
 
-    def _chips(self, parent, key, var, options, on_pick=None):
+    def _chips(self, parent, key, var, options, on_pick=None, settle=0.0):
         row = ChipRow(parent, var, options, self.palette, on_pick=on_pick, width=CARD_WRAP,
-                      bg=parent.cget("bg"))
+                      bg=parent.cget("bg"), settle=settle)
         self.chip_rows[key] = row
         return row
 
@@ -225,13 +228,35 @@ class CheckinWindow(tk.Toplevel):
     def _list(self, body):
         area = ScrollArea(body, self.palette, LIST_HEIGHT)
         area.pack(fill="both", expand=True)
+        self._area = area
         return area.inner
+
+    # -- fitting the screen ---------------------------------------------------------
+    def _screen_height(self) -> int:
+        return self.winfo_screenheight()
+
+    def _bottom_limit(self) -> int:
+        """Lowest y the window's top may take so the title bar, window and taskbar all fit."""
+        return self._screen_height() - scaled(self, TASKBAR + TITLE_BAR + MARGIN) - self.winfo_reqheight()
+
+    def _fit_screen(self) -> None:
+        """Shrink the scrolling part if the screen is too short, and keep the window on screen."""
+        self.update_idletasks()
+        available = self._screen_height() - scaled(self, TASKBAR + TITLE_BAR + MARGIN)
+        excess = self.winfo_reqheight() - available
+        area = self._area
+        if excess > 0 and area is not None:
+            height = int(area.canvas["height"])
+            area.canvas.configure(height=max(scaled(self, 100), height - excess))
+            self.update_idletasks()
+        if self.winfo_ismapped() and self.winfo_y() > self._bottom_limit():
+            self.geometry(f"+{self.winfo_x()}+{max(0, self._bottom_limit())}")
 
     def _center(self) -> None:
         self.update_idletasks()
         w, h = self.winfo_reqwidth(), self.winfo_reqheight()
         x = (self.winfo_screenwidth() - w) // 2
-        y = max(40, (self.winfo_screenheight() - h) // 3)
+        y = max(0, min(max(40, (self.winfo_screenheight() - h) // 3), self._bottom_limit()))
         self.geometry(f"+{x}+{y}")
 
     # -- navigation -------------------------------------------------------------
@@ -252,10 +277,26 @@ class CheckinWindow(tk.Toplevel):
             self.card_index = 0 if delta > 0 else len(self._cards()) - 1
         self._show()
 
+    def _advance_after_decision(self) -> None:
+        if self.winfo_exists() and self.current == "cards":
+            self._auto_advanced = True  # the next note appears under the pointer: guard it
+            try:
+                self.go(1)
+            finally:
+                self._auto_advanced = False
+
     def _decided(self, c) -> None:
         """A decision chip was clicked: move on, unless the note has a conflict still to look at."""
         if not c.conflicts:
-            self.after_idle(lambda: self.winfo_exists() and self.current == "cards" and self.go(1))
+            self.after_idle(self._advance_after_decision)
+            return
+        self.message.config(text="This note points a different way from another one. Choose above, "
+                                 "or press Next to decide on Sunday.", fg=self.palette.warn)
+        anchor, area = self._conflict_anchor, self.card_area
+        if anchor is not None and anchor.winfo_exists():
+            self.update_idletasks()
+            offset = anchor.winfo_rooty() - area.inner.winfo_rooty()
+            area.canvas.yview_moveto(max(0.0, offset / max(1, area.inner.winfo_height())))
 
     def _show(self) -> None:
         for child in self.body.winfo_children():
@@ -265,10 +306,12 @@ class CheckinWindow(tk.Toplevel):
         self.heading.config(text=TITLES[name])
         self.dots.set(self.index)
         self.chip_rows = {}
+        self._area = None
         getattr(self, f"_screen_{name}")(self.body)
         last = self.index == len(self.screens) - 1
         self.next_button.config(text="Finish" if last else "Next")
         self.back_button.config(state="normal" if self.index else "disabled")
+        self._fit_screen()
 
     # -- screens --------------------------------------------------------------------
     def _screen_brief(self, body):
@@ -330,24 +373,31 @@ class CheckinWindow(tk.Toplevel):
             self._conflict_choice(card, c, first="Follow the new one",
                                   later="Decide later" if self.weekly else "Decide on Sunday", show_other=False)
 
-    def _conflict_choice(self, card, c, first="Follow this one", later="Decide on Sunday", show_other=True):
+    def _conflict_choice(self, card, c, first="Follow this one", later="Decide on Sunday", show_other=True,
+                         settle=0.0):
         key = (c.new_id, c.other_ref)
         gap = scaled(self, 6)
         if show_other:
-            self._label(card, "Points a different way from", role="small", fg=self.palette.warn).pack(fill="x", pady=(gap, 0))
+            self._conflict_anchor = self._label(card, "Points a different way from", role="small",
+                                                fg=self.palette.warn)
+            self._conflict_anchor.pack(fill="x", pady=(gap, 0))
             self._label(card, c.other_text, wrap=CARD_WRAP).pack(fill="x")
         if c.advice:
             self._quiet(card, f"Claude: {c.advice}").pack(fill="x", pady=(scaled(self, 4), 0))
         options = [("new", first), ("old", "Keep the earlier one"), ("both", "Keep both"), ("defer", later)]
-        self._chips(card, f"conflict:{c.new_id}|{c.other_ref}", self.conflict_vars[key], options).pack(
+        self._chips(card, f"conflict:{c.new_id}|{c.other_ref}", self.conflict_vars[key], options,
+                    settle=settle).pack(
             fill="x", pady=(gap, 0))
         self._quiet(card, "If keeping both: how they fit").pack(fill="x")
         self._entry(card, self.conflict_notes[key]).pack(fill="x", ipady=scaled(self, 3))
 
-    def _card_content(self, card, c):
+    def _card_content(self, card, c, settle=0.0):
         t, p = c.thought, self.palette
         self._label(card, t.text, role="heading", wrap=CARD_WRAP).pack(fill="x")
         self._quiet(card, f"{t.created:%A} {t.created.day} {t.created:%B}").pack(fill="x")
+        # A conflict comes first, so it can't sit below the visible part of a long note.
+        for conflict in c.conflicts:
+            self._conflict_choice(card, conflict, settle=settle)
         if c.urgency in URGENCY_WORDS:
             line = URGENCY_WORDS[c.urgency] + (f": {c.reason}" if c.reason else "")
             fg = p.warn if c.urgency in ("critical", "soon") else p.quiet
@@ -361,8 +411,6 @@ class CheckinWindow(tk.Toplevel):
             names = "; ".join(o.text[:60] for o in c.together)
             why = f" ({c.together_why})" if c.together_why else ""
             self._quiet(card, f"Could go together with: {names}{why}").pack(fill="x", pady=(scaled(self, 2), 0))
-        for conflict in c.conflicts:
-            self._conflict_choice(card, conflict)
 
     def _screen_cards(self, body):
         cards = self._cards()
@@ -373,9 +421,12 @@ class CheckinWindow(tk.Toplevel):
         # Long notes scroll inside the area; the decision stays in view below it.
         self.card_area = ScrollArea(body, self.palette, CARD_HEIGHT)
         self.card_area.pack(fill="both", expand=True)
-        self._card_content(self._card(self.card_area.inner), c)
+        self._area = self.card_area
+        self._conflict_anchor = None
+        settle = SETTLE if self._auto_advanced else 0.0
+        self._card_content(self._card(self.card_area.inner), c, settle)
         self._chips(body, f"card:{c.thought.id}", self.card_vars[c.thought.id], CARD_OPTIONS,
-                    on_pick=lambda _v, c=c: self._decided(c)).pack(fill="x", pady=(scaled(self, 8), 0))
+                    on_pick=lambda _v, c=c: self._decided(c), settle=settle).pack(fill="x", pady=(scaled(self, 8), 0))
 
     def _screen_unshown(self, body):
         self._quiet(body, "Open notes the daily check-ins didn't get to this week.", wrap=WRAP).pack(

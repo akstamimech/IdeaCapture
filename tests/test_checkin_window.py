@@ -535,3 +535,69 @@ def test_long_card_fits_at_150_percent(root):
     area = w.card_area
     region = [int(float(v)) for v in area.canvas.cget("scrollregion").split()]
     assert region[3] > area.canvas.winfo_height()
+
+
+# -- final review fixes ------------------------------------------------------------------------
+
+def three_cards():
+    return empty_daily(cards=[card(thought(f"c{i}", f"note {i}")) for i in range(3)])
+
+
+def test_double_click_does_not_decide_the_next_note(root):
+    w, _ = make(root, three_cards())
+    w.chip_rows["card:c0"].pick("let_go")
+    root.update()
+    assert w.card_label.cget("text") == "Note 2 of 3"
+    w.chip_rows["card:c1"].pick("let_go")  # the second click of a double-click lands on the new note
+    root.update()
+    assert w.card_vars["c1"].get() == "later" and w.card_label.cget("text") == "Note 2 of 3"
+
+
+def test_a_deliberate_click_on_the_next_note_still_counts(root, monkeypatch):
+    import widgets
+    w, _ = make(root, three_cards())
+    w.chip_rows["card:c0"].pick("done")
+    root.update()
+    clock = widgets.time.monotonic() + 1.0
+    monkeypatch.setattr(widgets.time, "monotonic", lambda: clock)
+    w.chip_rows["card:c1"].pick("done")
+    root.update()
+    assert w.card_vars["c1"].get() == "done" and w.card_label.cget("text") == "Note 3 of 3"
+
+
+@pytest.mark.parametrize("plan_name", ["daily", "weekly"])
+def test_fits_a_1366x768_screen_at_150_percent(root, monkeypatch, plan_name):
+    root.tk.call("tk", "scaling", 2.0)
+    monkeypatch.setattr(CheckinWindow, "_screen_height", lambda self: 768)
+    from widgets import scaled
+    plan = full_daily() if plan_name == "daily" else full_weekly()
+    w, _ = make(root, plan)
+    bottom = 768 - scaled(w, 48)  # taskbar
+    for i in range(len(w.screens)):
+        w.index = i
+        w._show()
+        for _ in range(3):
+            root.update()
+        top = w.winfo_y()
+        assert top >= 0, w.current
+        assert top + scaled(w, 32) + w.winfo_reqheight() <= bottom, w.current  # title bar + window
+
+
+def test_conflict_comes_first_and_a_blocked_decision_says_why(root):
+    others = [thought(f"r{i}", f"related idea {i} " * 6) for i in range(3)]
+    conflict = Conflict("big", "thought:o1", "the opposite plan", "Lean one way", "x")
+    big = card(thought("big", "word " * 120), "critical", "Because " * 12, "A take " * 15,
+               related=[(o, "similar") for o in others], conflicts=[conflict], together=others[:2], why="why")
+    w, _ = make(root, empty_daily(cards=[big, card(thought("n2", "next note"))]))
+    for _ in range(3):
+        root.update()
+    texts = all_text(w.card_area.inner)
+    joined = " ".join(texts)
+    assert joined.index("Points a different way from") < joined.index("Claude: A take")
+    w.chip_rows["card:big"].pick("done")
+    for _ in range(3):
+        root.update()
+    assert w.card_label.cget("text") == "Note 1 of 2"
+    assert "different way" in w.message.cget("text")
+    row, area = w.chip_rows["conflict:big|thought:o1"], w.card_area.canvas
+    assert area.winfo_rooty() <= row.winfo_rooty() < area.winfo_rooty() + area.winfo_height()

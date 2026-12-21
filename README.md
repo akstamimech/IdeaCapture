@@ -26,6 +26,11 @@ The app runs hidden and waits for its hotkeys. A small blue bulb in the system t
 (bottom right, sometimes behind the ^ arrow) shows it is on. Click it for a new idea,
 right-click to check in, open your vault folder or quit.
 
+The windows follow your Windows light or dark mode (Settings → Personalization → Colors).
+The popup picks it up when the app starts; check-ins each time they open. After updating to
+this look, run `install.bat` once more so it installs the two small theme packages; until
+then the app still works, just with plainer buttons.
+
 While idle it uses little memory and no noticeable CPU. The voice model and the idea-matching
 model load only when needed and are freed again afterwards.
 
@@ -39,8 +44,8 @@ If the hotkey does nothing, the app isn't running: start it from the Startup sho
 | Win+Alt+I | Open the popup from anywhere |
 | Enter | Save the idea |
 | Shift+Enter | New line |
-| Ctrl+R | Start or stop a voice note; the transcript appears for you to check |
-| Ctrl+P | Mark this idea personal (shown in purple); it resets after saving |
+| Ctrl+R or the mic button | Start or stop a voice note (the mic turns red while listening); the transcript appears for you to check |
+| Ctrl+P | Mark this idea personal: "Personal · not shared with Claude" and a purple border; it resets after saving |
 | Esc | Hide; a typed draft is kept for next time |
 | Ctrl+Shift+Q | Quit the app |
 

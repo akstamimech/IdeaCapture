@@ -447,13 +447,16 @@ def test_every_screen_fits_at_150_percent(root, plan_name):
     root.tk.call("tk", "scaling", 2.0)
     plan = full_daily() if plan_name == "daily" else full_weekly()
     w, _ = make(root, plan)
+    widths = {}
     for i in range(len(w.screens)):
         w.index = i
         w._show()
         for _ in range(3):
             root.update()
+        widths[w.current] = w.winfo_width()
         assert w.winfo_height() <= 720, w.current
         assert w.next_button.winfo_rooty() + w.next_button.winfo_height() <= w.winfo_rooty() + w.winfo_height()
+    assert len(set(widths.values())) == 1, widths  # the window keeps its width between screens
 
 
 # -- one note card at a time ------------------------------------------------------------------

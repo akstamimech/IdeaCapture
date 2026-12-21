@@ -423,7 +423,7 @@ class CheckinWindow(tk.Toplevel):
         self._button(body, "Make it concrete", self.make_concrete, quiet=True).pack(anchor="w")
         self._quiet(body, "The step you're committing to (edit freely)", wrap=WRAP).pack(
             fill="x", pady=(scaled(self, 8), 0))
-        self.step_box = tk.Text(body, height=4, wrap="word", font=font("body"), relief="flat", bg=p.chip,
+        self.step_box = tk.Text(body, width=1, height=4, wrap="word", font=font("body"), relief="flat", bg=p.chip,
                                 fg=p.ink, insertbackground=p.ink, padx=8, pady=6, highlightthickness=1,
                                 highlightbackground=p.border, highlightcolor=p.accent)
         self.step_box.pack(fill="x")

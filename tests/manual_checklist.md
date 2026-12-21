@@ -34,3 +34,15 @@ Run after `install.bat`. Tick each line.
 - [ ] Ctrl+P in the capture popup shows "Personal" and saves into `personal/thoughts`.
 - [ ] A personal thought shows up at the end of that day's check-in, and "Share" moves it to `thoughts/`.
 - [ ] `RUN_SLOW=1 .venv\Scripts\python -m pytest tests/test_echoes.py -k multilingual` passes.
+
+
+## The look (on your own PC)
+
+- [ ] After `install.bat` has run once more, the popup, the check-in and the "Preparing" box look like Windows 11 apps.
+- [ ] With Windows in dark mode (Settings → Personalization → Colors), a new check-in is dark; restart the app for the popup.
+- [ ] Ctrl+P: the purple "Personal · not shared with Claude" badge and border are clearly visible, light and dark.
+- [ ] The mic button turns red while listening and grey while transcribing.
+- [ ] "Did you?" has nothing selected until you pick.
+- [ ] Notes come one per screen ("Note 2 of 6"); a choice moves on, except on a note with a conflict.
+- [ ] Choices work by keyboard: Tab to a row, Left/Right to move, Space to pick.
+- [ ] At 150% display scaling every screen fits and Next/Finish stays visible.

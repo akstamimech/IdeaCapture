@@ -15,6 +15,9 @@ _KEEP = []  # see test_app_checkin: Tk apps live for the whole run
 
 @pytest.fixture
 def app(tmp_path, monkeypatch):
+    import tkinter
+    from conftest import retrying_tk_class
+    monkeypatch.setattr(tkinter, "Tk", retrying_tk_class())
     monkeypatch.setattr(ic, "APP_DIR", tmp_path)
     cfg = dict(ic.DEFAULT_CONFIG, vault_path=str(tmp_path / "Idea Vault"), tray_icon=False)
     a = ic.CaptureApp(cfg, queue.Queue())

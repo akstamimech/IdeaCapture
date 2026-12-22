@@ -22,6 +22,9 @@ _KEEP = []
 
 @pytest.fixture
 def app(tmp_path, monkeypatch):
+    import tkinter
+    from conftest import retrying_tk_class
+    monkeypatch.setattr(tkinter, "Tk", retrying_tk_class())
     monkeypatch.setattr(ic, "APP_DIR", tmp_path)
     cfg = dict(ic.DEFAULT_CONFIG, vault_path=str(tmp_path / "Idea Vault"), tray_icon=False)
     a = ic.CaptureApp(cfg, queue.Queue())
@@ -177,3 +180,111 @@ def test_saving_a_personal_thought_logs_no_words(app, caplog):
     app.save()
     assert "Saved a personal thought" in caplog.text
     assert "private-words" not in caplog.text and "very-private" not in caplog.text
+
+
+# -- living with the phone ----------------------------------------------------------------------
+
+def _today():
+    return ic.datetime.now().astimezone().date()
+
+
+def _phone_record(app, d, device="phone"):
+    from checkins import DailyRecord, write_daily
+    write_daily(app.vault, DailyRecord(d, ic.datetime.now().astimezone(), None, None, [], device=device))
+
+
+def _open_daily(app, monkeypatch):
+    from dataclasses import replace
+    app.schedule = replace(app.schedule, weekly_day=(_today().weekday() + 1) % 7)  # today is a daily
+    app.start_checkin("daily", forced=True)
+    pump(app, 5, lambda: app.checkin_window is not None)
+    assert app.checkin_window is not None
+
+
+def test_settings_published_at_start_without_key(tmp_path, monkeypatch):
+    import json
+    import tkinter
+    from conftest import retrying_tk_class
+    monkeypatch.setattr(tkinter, "Tk", retrying_tk_class())
+    monkeypatch.setattr(ic, "APP_DIR", tmp_path)
+    cfg = dict(ic.DEFAULT_CONFIG, vault_path=str(tmp_path / "Idea Vault"), tray_icon=False,
+               anthropic_api_key="sk-ant-should-not-leak", checkin_time="18:30")
+    a = ic.CaptureApp(cfg, queue.Queue())
+    _KEEP.append(a)
+    try:
+        path = tmp_path / "Idea Vault" / ".app" / "schedule.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        assert data["checkin_time"] == "18:30"
+        assert "sk-ant-should-not-leak" not in path.read_text(encoding="utf-8")
+    finally:
+        a.root.destroy()
+
+
+def test_echo_index_published_after_preparing(app, monkeypatch, tmp_path):
+    (tmp_path / "echo_index.npz").write_bytes(b"index")
+    app.checkin_now()
+    pump(app, 5, lambda: app.checkin_window is not None)
+    assert (app.vault / ".app" / "echo_index.npz").read_bytes() == b"index"
+
+
+def test_window_closes_when_phone_record_arrives(app, monkeypatch):
+    _open_daily(app, monkeypatch)
+    window = app.checkin_window
+    _phone_record(app, _today())
+    app.tick()
+    pump(app, 1, lambda: not window.winfo_exists())
+    assert not window.winfo_exists() and app.checkin_window is None
+    assert app.status.cget("text") == "Done on your phone today."
+
+
+def test_window_does_not_close_without_record(app, monkeypatch):
+    _open_daily(app, monkeypatch)
+    app.tick()
+    pump(app, 0.3)
+    assert app.checkin_window is not None and app.checkin_window.winfo_exists()
+
+
+def test_reopened_checkin_after_phone_answer_stays_open(app, monkeypatch):
+    _phone_record(app, _today())
+    app.checkin_now()
+    pump(app, 5, lambda: app.checkin_window is not None)
+    app.tick()
+    pump(app, 0.3)
+    assert app.checkin_window is not None and app.checkin_window.winfo_exists()
+
+
+def test_conflict_copies_of_todays_record_are_moved_and_explained(app):
+    from checkins import daily_path
+    today = _today()
+    _phone_record(app, today, device="laptop")
+    copy = daily_path(app.vault, today).with_name(f"{today.isoformat()}-DESKTOP-ABC.md")
+    daily_path(app.vault, today).replace(copy)
+    _phone_record(app, today, device="phone")
+    app.tick()
+    assert not copy.exists()
+    assert (app.vault / ".app" / "conflicts" / copy.relative_to(app.vault)).exists()
+    assert app.status.cget("text") == "Two check-ins were saved today; the one from your phone was kept."
+
+
+def test_held_changes_in_daily_after_phone_review_counted_for_that_week(app, tmp_path, monkeypatch):
+    from datetime import timedelta
+    from checkins import WeeklyRecord, iso_week, write_weekly
+    from guard import Guard
+    monkeypatch.setattr(ic, "CONFIG_PATH", tmp_path / "config.json")
+    write_config(tmp_path, checkin_time="21:00")
+    today = _today()
+    review = today - timedelta(days=1)
+    write_weekly(app.vault, WeeklyRecord(iso_week(review), review, ic.datetime.now().astimezone(),
+                                         None, None, None, [], device="phone"))
+    g = Guard(tmp_path / "guard.json")
+    base = dict(ic.DEFAULT_CONFIG)
+    g.check(base, review - timedelta(days=20))
+    g.check(dict(base, checkin_time="21:00"), review - timedelta(days=20))
+    app.guard = Guard(tmp_path / "guard.json")
+    _open_daily(app, monkeypatch)
+    w = app.checkin_window
+    assert "changes" in w.screens
+    w.change_vars["checkin_time"].set("confirm")
+    w.next_var.set("x")
+    assert w.finish() is True
+    assert app.guard.pending()[0].confirmations == [review.isoformat()]

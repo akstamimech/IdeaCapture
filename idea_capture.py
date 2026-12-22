@@ -505,7 +505,12 @@ class CaptureApp:
         from guard import Guard
 
         self.guard = Guard(CONFIG_PATH.with_name("guard.json"))
+        self.publish_settings()
         self.checkin_window = None
+        self.checkin_kind = None       # kind and date of the open check-in window
+        self.checkin_date = None
+        self.checkin_existed = False   # a record already existed when it opened (reopened)
+        self.copies_reported = set()   # days whose record conflict copies were explained
         self.preparing = None  # the "Preparing…" window while a check-in is being prepared
 
         root.withdraw()
@@ -580,6 +585,46 @@ class CaptureApp:
         return "break"
 
     # -- check-ins ------------------------------------------------------------
+    def publish_settings(self):
+        """Share the check-in settings with the phone through the vault (never the API key)."""
+        try:
+            from app_files import write_settings
+            write_settings(self.vault, self.cfg)
+        except Exception:
+            logging.exception("Could not share check-in settings with the phone")
+
+    def _close_if_done_elsewhere(self, now):
+        """A check-in answered on the phone closes the laptop's window. Only a real record does it."""
+        from checkins import is_done
+
+        window = self.checkin_window
+        if window is None or self.checkin_existed or not window.winfo_exists():
+            return
+        if is_done(self.vault, self.checkin_kind, self.checkin_date):
+            logging.info("The %s check-in was answered on the phone; closing the window", self.checkin_kind)
+            window.destroy()
+            self.checkin_window = None
+            self.show()
+            self.set_status("Done on your phone today.")
+
+    def _handle_record_copies(self, today):
+        """OneDrive conflict copies of today's record: keep the one in place, move the copies."""
+        from checkins import conflict_copies, load_daily
+
+        copies = conflict_copies(self.vault, today)
+        if not copies:
+            return
+        rec = load_daily(self.vault, today)
+        for path in copies:
+            dest = self.vault / ".app" / "conflicts" / path.relative_to(self.vault)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(path, dest)
+        logging.info("Moved %d conflict copies of today's check-in record", len(copies))
+        if rec is not None and rec.device == "phone" and today not in self.copies_reported:
+            self.copies_reported.add(today)
+            self.show()
+            self.set_status("Two check-ins were saved today; the one from your phone was kept.")
+
     def tick(self):
         """Every 30 s: open a due check-in, forced, unless one is open or snoozed."""
         try:
@@ -587,6 +632,8 @@ class CaptureApp:
             from scheduler import due_kind
 
             now = datetime.now().astimezone()
+            self._close_if_done_elsewhere(now)
+            self._handle_record_copies(now.date())
             if self.checkin_window is None and self.preparing is None and not self.snooze.is_snoozed(now):
                 kind = due_kind(now, self.schedule, lambda k, d: is_done(self.vault, k, d))
                 if kind and not self.retry.blocked(kind, now):
@@ -656,8 +703,10 @@ class CaptureApp:
     def _prepare_worker(self, kind: str, forced: bool, token: int):
         try:
             from advisor import Advisor
-            from checkin_flow import prepare_daily, prepare_weekly
+            from app_files import publish_echo_index
+            from checkin_flow import needs_held_changes, prepare_daily, prepare_weekly
             from echoes import EchoIndex, FastEmbedder, SafeIndex
+            from vault import fold_conflict_copies
 
             cfg = self.cfg
             key = (cfg.get("anthropic_api_key") or "").strip() or os.environ.get("ANTHROPIC_API_KEY")
@@ -667,11 +716,20 @@ class CaptureApp:
             index = SafeIndex(EchoIndex(APP_DIR / "echo_index.npz", FastEmbedder(cache_dir=APP_DIR / "models")))
             threshold = config_float(cfg, "echo_threshold", 0.75)
             today = datetime.now().astimezone().date()
+            fold_conflict_copies(self.vault)
             prepare = prepare_weekly if kind == "weekly" else prepare_daily
             plan = prepare(self.vault, today, index, advisor, threshold)
+            held = [(p.key, self.guard.describe_pending(p), p.requested_on.isoformat()) for p in self.guard.pending()]
             if kind == "weekly":
-                plan.held_changes = [(p.key, self.guard.describe_pending(p), p.requested_on.isoformat())
-                                     for p in self.guard.pending()]
+                plan.held_changes = held
+            elif held:
+                week = needs_held_changes(self.vault, today)  # last review was on the phone
+                if week:
+                    plan.held_changes, plan.held_week = held, week
+            try:
+                publish_echo_index(self.vault, APP_DIR / "echo_index.npz")
+            except OSError:
+                logging.exception("Could not share the echo index with the phone")
             del index  # frees the embedding model; it isn't needed while answering
             gc.collect()
             self.events.put(("checkin_ready", (kind, forced, plan, advisor, token)))
@@ -714,6 +772,8 @@ class CaptureApp:
                 apply(self.vault, plan, answers, datetime.now().astimezone())
                 if kind == "weekly":
                     self.apply_change_decisions(answers.changes, plan.for_date)
+                elif plan.held_changes:
+                    self.apply_change_decisions(answers.changes, self._review_date(plan.held_week, today))
                 return True
             except Exception:
                 logging.exception("Could not save the check-in")
@@ -728,8 +788,17 @@ class CaptureApp:
             make_step=lambda text, thought_id: concrete_step(advisor, self.vault, text, thought_id),
         )
         window.bind("<Destroy>", lambda e: self._checkin_closed(e, window), add="+")
+        from checkins import is_done
+        self.checkin_kind, self.checkin_date = kind, today
+        self.checkin_existed = is_done(self.vault, kind, today)
         self.checkin_window = window
         force_foreground(window)
+
+    def _review_date(self, week, fallback):
+        """The date of that week's review (done on the phone), which held-change answers count for."""
+        from checkins import load_weekly
+        rec = load_weekly(self.vault, week) if week else None
+        return rec.for_date if rec is not None else fallback
 
     def apply_change_decisions(self, decisions: dict, today) -> None:
         from scheduler import schedule_from_config
@@ -745,6 +814,7 @@ class CaptureApp:
                 write_config_value(key, self.guard.accepted(key))  # put the setting back
                 self.cfg[key] = self.guard.accepted(key)
         self.schedule = schedule_from_config(self.cfg)
+        self.publish_settings()
 
     def _checkin_closed(self, event, window):
         if event.widget is window:

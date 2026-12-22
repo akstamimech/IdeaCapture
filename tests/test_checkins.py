@@ -140,3 +140,41 @@ def test_malformed_records_are_ignored(vault, now):
     assert open_commitment(vault, before=date(2026, 12, 16)).text == "kept"
     assert last_direction_lines(vault, 4) == []
     assert load_weekly(vault, "2026-W50") is None
+
+
+# -- records from two devices -------------------------------------------------------------------
+
+def test_record_device_and_held_asked_round_trip(vault, now):
+    from checkins import daily_path
+    d = date(2026, 12, 15)
+    write_daily(vault, DailyRecord(d, now, None, None, [], device="phone", held_asked="2026-W51"))
+    rec = load_daily(vault, d)
+    assert rec.device == "phone" and rec.held_asked == "2026-W51"
+    week = iso_week(date(2026, 12, 20))
+    write_weekly(vault, WeeklyRecord(week, date(2026, 12, 20), now, None, None, None, [], device="phone"))
+    assert load_weekly(vault, week).device == "phone"
+
+
+def test_old_record_without_device_reads_as_laptop(vault, now):
+    from checkins import daily_path
+    d = date(2026, 12, 15)
+    path = daily_path(vault, d)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("---\nkind: daily\nfor_date: '2026-12-15'\nanswered_at: '2026-12-15T18:05:00+01:00'\n"
+                    "yesterday: null\nnext: null\ndecisions: []\n---\n\nold\n", encoding="utf-8")
+    rec = load_daily(vault, d)
+    assert rec.device == "laptop" and rec.held_asked is None
+
+
+def test_conflict_copy_of_record_is_ignored(vault, now):
+    from checkins import conflict_copies, daily_path
+    d = date(2026, 12, 22)
+    write_daily(vault, DailyRecord(d, now, None, Commitment("real", "real", None, d), [], device="phone"))
+    copy = daily_path(vault, d).with_name("2026-12-22-DESKTOP-ABC.md")
+    write_daily(vault, DailyRecord(d, now, None, Commitment("copy", "copy", None, d), []))
+    daily_path(vault, d).replace(copy)
+    write_daily(vault, DailyRecord(d, now, None, Commitment("real", "real", None, d), [], device="phone"))
+    assert load_daily(vault, d).next.text == "real"
+    assert conflict_copies(vault, d) == [copy]
+    assert [r.next.text for r in records_between(vault, d, d)] == ["real"]
+    assert open_commitment(vault, d + timedelta(days=1)).text == "real"

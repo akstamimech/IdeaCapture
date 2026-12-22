@@ -214,6 +214,55 @@ def iter_thoughts(root: Path, *, private: bool = False) -> Iterator[Thought]:
     yield from sorted((t for _, t in by_id.values()), key=lambda t: t.created)
 
 
+CONFLICTS_DIR = ".app/conflicts"
+
+
+def _canonical(paths: list[Path]) -> Path:
+    """The original of a set of OneDrive copies: the name the others extend, else the oldest."""
+    shortest = min(paths, key=lambda p: (len(p.name), p.stat().st_mtime))
+    if all(p.stem.startswith(shortest.stem) for p in paths):
+        return shortest
+    return min(paths, key=lambda p: p.stat().st_mtime)
+
+
+def fold_conflict_copies(root: Path) -> int:
+    """Merge OneDrive conflict copies of the same thought into one file.
+
+    Fields present in one copy only are kept; differing values and the text come from the
+    newest file. The merged result goes to the original file name; the copies move to
+    `.app/conflicts/` (never deleted). Returns how many copies were folded."""
+    folded = 0
+    for base_dir in (root / SHARED_DIR, root / PERSONAL_DIR):
+        groups: dict[str, list[tuple[Path, dict, str]]] = {}
+        for path in sorted(base_dir.rglob("*.md")):
+            try:
+                meta, body = parse_document(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError, UnicodeDecodeError):
+                continue
+            if meta.get("id"):
+                groups.setdefault(str(meta["id"]), []).append((path, meta, body))
+        for items in groups.values():
+            if len(items) < 2:
+                continue
+            items.sort(key=lambda item: item[0].stat().st_mtime)  # oldest first, newest last
+            meta: dict = {}
+            for _, m, _ in items:
+                meta.update(m)  # newer files win on differing values
+            body = items[-1][2]
+            target = _canonical([p for p, _, _ in items])
+            write_atomic(target, dump_document(meta, body))
+            for path, _, _ in items:
+                if path == target:
+                    continue
+                dest = root / CONFLICTS_DIR / path.relative_to(root)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(path, dest)
+                folded += 1
+    if folded:
+        logging.info("Merged %d OneDrive conflict copies of thoughts", folded)
+    return folded
+
+
 def find_thought(root: Path, thought_id: str) -> Thought | None:
     for t in iter_thoughts(root):
         if t.id == thought_id:

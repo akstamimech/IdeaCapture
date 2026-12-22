@@ -80,6 +80,10 @@ class DailyPlan:
     brief: str | None = None                          # None when Claude couldn't be reached
     cards: list[Card] = field(default_factory=list)
     commitment_thought: Thought | None = None
+    # Echo check: new notes the index couldn't check (the phone, before the laptop indexed them),
+    # and notes marked so earlier that were checked now.
+    unchecked: list[str] = field(default_factory=list)
+    echo_rechecked: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -165,11 +169,17 @@ def prepare_daily(root: Path, today: date, index: EchoIndex, advisor: Advisor, t
     todays = [t for t in shared if t.meta.get("checked_on") in (None, "", today.isoformat())
               and today - NEW_WINDOW < t.day <= today]
 
+    known = getattr(index, "known", lambda t: True)
+    today_ids = {t.id for t in todays}
+    # Notes checked earlier without an echo check (on the phone) get it now, if the index can.
+    catch_up = [t for t in shared if t.meta.get("echo_checked") is False and t.id not in today_ids and known(t)]
     echoes = []
-    for t in todays:
+    for t in todays + catch_up:
         matches = [(by_id[i], s) for i, s in index.echoes(t, threshold, t.day) if i in by_id]
         if matches:
             echoes.append(EchoItem(t, matches, _let_go_dates(matches)))
+    unchecked = [t.id for t in todays if not known(t)]
+    echo_rechecked = [t.id for t in todays + catch_up if t.meta.get("echo_checked") is False and known(t)]
 
     existing = load_daily(root, today)
     again = {str(d.get("thought")) for d in (existing.decisions if existing else []) if d.get("kind") == "card"}
@@ -192,7 +202,8 @@ def prepare_daily(root: Path, today: date, index: EchoIndex, advisor: Advisor, t
     open_thoughts = [by_id[t.id] for t in open_thoughts]
     rating = {t.id: ratings.get(t.id) or _saved_rating(t) for t in open_thoughts}
 
-    new_ids = {t.id for t in todays}
+    caught = {item.thought.id for item in echoes} - today_ids
+    new_ids = today_ids | caught  # a caught-up echo is as new as the day it was finally checked
     # New notes that contradict something or echo an earlier idea need a decision first.
     conflict_ids = ({c.new_id for c in conflicts} | {item.thought.id for item in echoes}) & new_ids
     chosen = select_cards(open_thoughts, {i: r.urgency for i, r in rating.items()}, new_ids, conflict_ids, today,
@@ -215,7 +226,8 @@ def prepare_daily(root: Path, today: date, index: EchoIndex, advisor: Advisor, t
     commitment_thought = by_id.get(commitment.thought_id) if commitment and commitment.thought_id else None
     personal = [t for t in iter_thoughts(root, private=True) if t.day == today]
     return DailyPlan(today, commitment, started, echoes, conflicts, personal, existing, todays,
-                     read.brief if read is not None and read.brief else None, cards, commitment_thought)
+                     read.brief if read is not None and read.brief else None, cards, commitment_thought,
+                     unchecked, echo_rechecked)
 
 
 def _stalled(root: Path, shared: list[Thought], today: date) -> list[Thought]:
@@ -440,6 +452,10 @@ def apply_daily(root: Path, plan: DailyPlan, answers: Answers, now: datetime) ->
                       if d.get("kind") == "conflict" and (d.get("new"), d.get("old")) not in current]
     for t in plan.new:
         shared.set(t.id, checked_on=today.isoformat())
+    for tid in plan.unchecked:
+        shared.set(tid, echo_checked=False)
+    for tid in plan.echo_rechecked:
+        shared.set(tid, echo_checked=True)
     decisions += _apply_cards(shared, plan.cards, answers, today)
     _apply_personal(root, plan.personal, answers, today)
     rec = DailyRecord(today, now, yesterday, _apply_next(shared, answers, today), decisions, plan.brief)

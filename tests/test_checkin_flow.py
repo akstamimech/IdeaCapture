@@ -504,3 +504,72 @@ def test_deferred_conflict_carries_to_next_week_until_decided(vault, now):
     assert [c.new_id for c in nxt.deferred] == [new.id]
     update_thought(load_thought(new.path), today=date(2026, 12, 26), status="let_go")
     assert prepare_weekly(vault, date(2027, 1, 3), FakeIndex(), FakeAdvisor(), 0.75).deferred == []
+
+
+# -- echo catch-up for notes the phone couldn't check ------------------------------------------
+
+class KnownIndex(FakeIndex):
+    """A FakeIndex that, like the phone's published index, can't check some thoughts."""
+
+    def __init__(self, unknown=(), **kw):
+        super().__init__(**kw)
+        self.unknown = set(unknown)
+
+    def known(self, thought):
+        return thought.id not in self.unknown
+
+
+def test_unknown_new_notes_marked_echo_unchecked(vault, now):
+    a = save(vault, "phone idea", TODAY)
+    b = save(vault, "laptop idea", TODAY)
+    plan = prepare_daily(vault, TODAY, KnownIndex(unknown={a.id}), FakeAdvisor(), 0.75)
+    assert plan.unchecked == [a.id]
+    apply_daily(vault, plan, Answers(next_text="x"), now)
+    assert load_thought(a.path).meta.get("echo_checked") is False
+    assert "echo_checked" not in load_thought(b.path).meta
+
+
+def test_laptop_catches_up_echo_unchecked_note(vault, now):
+    earlier = save(vault, "learn dutch", date(2026, 11, 20))
+    phone = update_thought(save(vault, "dutch lessons", date(2026, 12, 5)), today=date(2026, 12, 5),
+                           checked_on="2026-12-05", echo_checked=False)
+    index = KnownIndex(echoes={phone.id: [(earlier.id, 0.9)]})
+    plan = prepare_daily(vault, TODAY, index, FakeAdvisor(), 0.75)
+    card = next(c for c in plan.cards if c.thought.id == phone.id)
+    assert [m.id for m, _ in card.related] == [earlier.id]
+    assert phone.id not in {t.id for t in plan.new}
+    apply_daily(vault, plan, Answers(cards={phone.id: "later"}, next_text="x"), now)
+    t = load_thought(phone.path)
+    assert t.meta["echo_of"] == [earlier.id] and t.meta["echo_checked"] is True
+    assert t.meta["checked_on"] == "2026-12-05"
+
+
+def test_echo_unchecked_without_match_gets_no_card_and_is_cleared(vault, now):
+    phone = update_thought(save(vault, "a lonely idea", date(2026, 12, 5)), today=date(2026, 12, 5),
+                           checked_on="2026-12-05", echo_checked=False)
+    plan = prepare_daily(vault, TODAY, KnownIndex(), FakeAdvisor(), 0.75)
+    assert phone.id not in {item.thought.id for item in plan.echoes}
+    apply_daily(vault, plan, Answers(next_text="x"), now)
+    t = load_thought(phone.path)
+    assert t.meta["echo_checked"] is True and "echo_of" not in t.meta
+
+
+def test_echo_unchecked_stays_marked_while_still_unknown(vault, now):
+    phone = update_thought(save(vault, "a phone idea", date(2026, 12, 5)), today=date(2026, 12, 5),
+                           checked_on="2026-12-05", echo_checked=False)
+    plan = prepare_daily(vault, TODAY, KnownIndex(unknown={phone.id}), FakeAdvisor(), 0.75)
+    apply_daily(vault, plan, Answers(next_text="x"), now)
+    assert load_thought(phone.path).meta["echo_checked"] is False
+
+
+def test_weekly_circling_sees_caught_up_echo(vault, now):
+    idea = save(vault, "learn dutch", date(2026, 11, 20))
+    echoes = {}
+    for n, d in enumerate((date(2026, 12, 15), date(2026, 12, 16))):
+        t = update_thought(save(vault, f"dutch again {n}", d), today=d, checked_on=d.isoformat(), echo_checked=False)
+        echoes[t.id] = [(idea.id, 0.9)]
+    day = date(2026, 12, 18)
+    plan = prepare_daily(vault, day, KnownIndex(echoes=echoes), FakeAdvisor(), 0.75)
+    apply_daily(vault, plan, Answers(next_text="x"), at(day))
+    weekly = prepare_weekly(vault, SUNDAY, FakeIndex(), FakeAdvisor(), 0.75)
+    assert idea.id in {item.thought.id for item in weekly.circling}

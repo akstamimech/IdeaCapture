@@ -46,3 +46,18 @@ Run after `install.bat`. Tick each line.
 - [ ] Notes come one per screen ("Note 2 of 6"); a choice moves on, except on a note with a conflict.
 - [ ] Choices work by keyboard: Tab to a row, Left/Right to move, Space to pick.
 - [ ] At 150% display scaling every screen fits and Next/Finish stays visible.
+
+
+## Phone
+
+- [ ] Install from the release (or `adb install -r`); the self-test logs `SelfTest OK`.
+- [ ] Settings: client ID saved, *Connect OneDrive* works, "Last synced" appears and the vault copy fills (no audio).
+- [ ] Claude key saves; it is never shown back; "Remove key" clears it.
+- [ ] Reminder sentence matches the laptop's check-in time and days.
+- [ ] At check-in time the "Check-in ready" notification appears and stays; it comes back after an hour if dismissed.
+- [ ] A daily check-in on the phone: same screens and wording as the laptop; "Did you?" has nothing selected; notes one per screen; a choice moves on except on a note with a conflict.
+- [ ] After saving on the phone, the laptop's record has `device: phone` and the laptop's open forced window closes with "Done on your phone today."
+- [ ] A check-in on the laptop first, then on the phone: the phone says "Your laptop check-in was already saved for today."
+- [ ] Offline phone check-in: "Saved. It will reach OneDrive when you are online.", and it uploads later.
+- [ ] Sunday review on the phone has no "Settings changes on hold" screen; held changes are asked at the laptop's next daily check-in.
+- [ ] `adb logcat -s IdeaCapture` shows no note text and no personal file names.

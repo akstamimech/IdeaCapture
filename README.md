@@ -81,6 +81,14 @@ The first voice note downloads the Whisper speech model once (about 500 MB for `
 The first check-in downloads a small multilingual model (about 220 MB) that matches ideas
 across English, Hindi and Dutch. It runs on your PC.
 
+## On your phone
+
+The Android app captures ideas into the same vault and runs the same check-in, from the same
+code. Check in on whichever device is at hand: the first answer saved counts for the day, and
+the laptop's forced window still opens whenever neither has answered (and closes itself when
+the phone's answer arrives). The phone reminds you instead of forcing. See
+`android/README.md` for installing, the one-time Microsoft registration and setup.
+
 ## Principles and changing the app
 
 `PRINCIPLES.md` lists the six things that make the app work. Changing settings so that

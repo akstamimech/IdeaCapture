@@ -86,4 +86,5 @@
     <string name="allow_notifications">Allow notifications</string>
     <string name="allow_background">Don\'t let Android stop reminders</string>
     <string name="background_already">Already allowed.</string>
+    <string name="checkin_shortcut">Check in</string>
 </resources>

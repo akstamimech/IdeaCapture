@@ -31,6 +31,9 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
 
         <!-- Runs the check-in's Python on the bundled made-up sample vault and logs the result.
@@ -43,7 +46,7 @@
 
         <activity
             android:name=".CheckinActivity"
-            android:exported="false"
+            android:exported="true"
             android:label="@string/checkin_title"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
             android:windowSoftInputMode="adjustResize" />

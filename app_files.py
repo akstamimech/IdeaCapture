@@ -9,11 +9,9 @@ The phone only reads these. Both are safe to delete; the laptop writes them agai
 """
 from __future__ import annotations
 
-import filecmp
 import json
 import logging
 import os
-import shutil
 from datetime import datetime
 from pathlib import Path
 
@@ -78,9 +76,10 @@ def publish_echo_index(root: Path, src: Path) -> None:
     if not src.exists():
         return
     target = Path(root) / APP_DIR / ECHO_FILE
-    if target.exists() and filecmp.cmp(src, target, shallow=False):
+    data = src.read_bytes()  # compared byte for byte: filecmp caches by size and time
+    if target.exists() and target.read_bytes() == data:
         return
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(target.name + ".tmp")
-    shutil.copyfile(src, tmp)
+    tmp.write_bytes(data)
     os.replace(tmp, target)

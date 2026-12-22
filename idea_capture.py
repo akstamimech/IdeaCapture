@@ -608,10 +608,17 @@ class CaptureApp:
             self.set_status("Done on your phone today.")
 
     def _handle_record_copies(self, today):
-        """OneDrive conflict copies of today's record: keep the one in place, move the copies."""
-        from checkins import conflict_copies, load_daily
+        """OneDrive conflict copies of the last week's records (daily and weekly): keep the one in
+        place, move the copies to .app/conflicts/, and say so once when the phone's was kept."""
+        from datetime import timedelta
+        from checkins import WEEKLY_DIR, WEEKLY_NAME, conflict_copies, load_daily
 
-        copies = conflict_copies(self.vault, today)
+        copies = []
+        for back in range(7):
+            copies += conflict_copies(self.vault, today - timedelta(days=back))
+        weekly_dir = self.vault / WEEKLY_DIR
+        if weekly_dir.exists():
+            copies += [p for p in weekly_dir.glob("*.md") if not WEEKLY_NAME.match(p.name)]
         if not copies:
             return
         rec = load_daily(self.vault, today)
@@ -768,6 +775,13 @@ class CaptureApp:
         apply = apply_weekly if kind == "weekly" else apply_daily
 
         def on_done(answers):
+            from checkins import is_done
+            if not self.checkin_existed and is_done(self.vault, kind, today):
+                # The phone's answer arrived since this window opened: never overwrite it.
+                logging.info("The %s check-in was answered on the phone first; not saving the laptop's", kind)
+                self.show()
+                self.set_status("Done on your phone today. Your answers here weren't saved.")
+                return True
             try:
                 apply(self.vault, plan, answers, datetime.now().astimezone())
                 if kind == "weekly":

@@ -288,3 +288,34 @@ def test_held_changes_in_daily_after_phone_review_counted_for_that_week(app, tmp
     w.next_var.set("x")
     assert w.finish() is True
     assert app.guard.pending()[0].confirmations == [review.isoformat()]
+
+
+def test_finish_does_not_overwrite_a_phone_answer_that_just_arrived(app, monkeypatch):
+    from checkins import load_daily
+    _open_daily(app, monkeypatch)
+    w = app.checkin_window
+    _phone_record(app, _today())  # arrives between two ticks
+    w.next_var.set("laptop answer")
+    assert w.finish() is True
+    rec = load_daily(app.vault, _today())
+    assert rec.device == "phone"
+    assert app.status.cget("text") == "Done on your phone today. Your answers here weren't saved."
+
+
+def test_weekly_and_earlier_conflict_copies_are_moved(app):
+    from datetime import timedelta
+    from checkins import WeeklyRecord, daily_path, iso_week, weekly_path, write_weekly
+    today = _today()
+    earlier = today - timedelta(days=2)
+    _phone_record(app, earlier, device="laptop")
+    copy = daily_path(app.vault, earlier).with_name(f"{earlier.isoformat()}-DESKTOP-ABC.md")
+    daily_path(app.vault, earlier).replace(copy)
+    _phone_record(app, earlier, device="phone")
+    week = iso_week(today)
+    write_weekly(app.vault, WeeklyRecord(week, today, ic.datetime.now().astimezone(), None, None, None, [], device="laptop"))
+    wcopy = weekly_path(app.vault, week).with_name(f"{week}-DESKTOP-ABC.md")
+    weekly_path(app.vault, week).replace(wcopy)
+    write_weekly(app.vault, WeeklyRecord(week, today, ic.datetime.now().astimezone(), None, None, None, [], device="phone"))
+    app.tick()
+    assert not copy.exists() and not wcopy.exists()
+    assert (app.vault / ".app" / "conflicts" / wcopy.relative_to(app.vault)).exists()

@@ -236,3 +236,29 @@ def is_done(kind: str, vault_dir: str, today: str) -> str:
 @_guarded
 def settings(vault_dir: str) -> str:
     return _ok(settings=read_settings(Path(vault_dir)))
+
+
+def setup_logging() -> None:
+    """On the phone: send Python's log to Android's log under the IdeaCapture tag."""
+    try:
+        from java import jclass  # Chaquopy
+    except ImportError:
+        return
+    log = jclass("android.util.Log")
+
+    class AndroidHandler(logging.Handler):
+        def emit(self, record):
+            try:
+                msg = self.format(record)
+                if record.levelno >= logging.ERROR:
+                    log.e("IdeaCapture", msg)
+                elif record.levelno >= logging.WARNING:
+                    log.w("IdeaCapture", msg)
+                else:
+                    log.i("IdeaCapture", msg)
+            except Exception:  # noqa: BLE001 - logging must never break the check-in
+                pass
+
+    root = logging.getLogger()
+    root.handlers[:] = [AndroidHandler()]
+    root.setLevel(logging.INFO)

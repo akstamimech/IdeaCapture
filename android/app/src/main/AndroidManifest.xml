@@ -31,6 +31,14 @@
             </intent-filter>
         </activity>
 
+        <!-- Runs the check-in's Python on the bundled made-up sample vault and logs the result.
+             Touches none of the owner's data. Started over USB during development. -->
+        <activity
+            android:name=".SelfTestActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <activity
             android:name=".SettingsActivity"
             android:exported="false"

@@ -155,3 +155,10 @@ def test_labels_match_window_constants(vault):
     labels = out["labels"]
     assert labels["titles"] == TITLES and labels["texts"] == TEXTS
     assert labels["card_options"] == [list(o) for o in CARD_OPTIONS]
+
+
+def test_setup_logging_is_harmless_off_the_phone():
+    import logging
+    handlers = list(logging.getLogger().handlers)
+    phone_bridge.setup_logging()  # no Chaquopy here: changes nothing
+    assert logging.getLogger().handlers == handlers

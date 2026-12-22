@@ -46,6 +46,10 @@ Every thought captured with Idea Capture lives here as one Markdown file.
   never sends these to Claude. They still sync with OneDrive.
 - `checkins/daily/` and `checkins/weekly/` hold the record of each check-in.
 - `vault.json` records the schema version of this vault.
+- `.app/` is written by the desktop app for the phone app: `schedule.json` (check-in times and
+  models, never the API key) and `echo_index.npz` (numbers for spotting ideas that come back,
+  shared thoughts only, no text). `.app/conflicts/` keeps OneDrive conflict copies after they
+  were merged. Safe to delete; the desktop app writes it again.
 
 ## Thought file format
 

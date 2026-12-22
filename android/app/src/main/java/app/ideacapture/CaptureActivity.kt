@@ -171,6 +171,12 @@ class CaptureActivity : Activity() {
         )
         val file = VaultFormat.build(capture, ZonedDateTime.now(), device, "Android ${Build.VERSION.RELEASE}", BuildConfig.VERSION_NAME)
         Uploads.outbox(this).add(file)
+        // Also into the phone's vault copy, so a check-in sees it before it has synced.
+        runCatching {
+            val target = java.io.File(VaultMirror.forContext(this).dir, file.relativePath)
+            target.parentFile?.mkdirs()
+            target.writeText(file.content, Charsets.UTF_8)
+        }
         Uploads.schedule(this)
         saved = true
         prefs.draft = ""

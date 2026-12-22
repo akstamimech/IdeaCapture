@@ -52,4 +52,5 @@
     <string name="widget_manual">Long-press your home screen, choose Widgets, and add Idea Capture.</string>
     <string name="tile_label">Idea</string>
     <string name="widget_label">New idea</string>
+    <string name="notices_channel">Notices</string>
 </resources>

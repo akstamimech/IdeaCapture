@@ -29,7 +29,23 @@ class OneDrive(context: Context) {
         val expiresAt: Long,
     )
 
-    private class Response(val code: Int, val body: String)
+    private class Response(val code: Int, val bytes: ByteArray) {
+        val body: String get() = String(bytes, Charsets.UTF_8)
+    }
+
+    /** One file or folder from a delta query. `path` is its vault path, null if not known. */
+    data class Item(val id: String, val path: String?, val eTag: String, val folder: Boolean, val deleted: Boolean)
+
+    data class DeltaPage(val items: List<Item>, val nextLink: String?, val deltaLink: String?)
+
+    /** The file already exists on OneDrive (a check-in record: someone answered first). */
+    class AlreadyExists(path: String) : IOException("already on OneDrive: $path")
+
+    /** OneDrive has a newer version than the one the phone edited. */
+    class Changed(path: String) : IOException("changed on OneDrive: $path")
+
+    /** The saved delta position is too old; start again from scratch. */
+    class DeltaExpired : IOException("delta position expired")
 
     private fun request(url: String, method: String, body: ByteArray?, headers: Map<String, String>): Response {
         val conn = URL(url).openConnection() as HttpURLConnection
@@ -45,8 +61,8 @@ class OneDrive(context: Context) {
             }
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-            return Response(code, text)
+            val bytes = stream?.use { it.readBytes() } ?: ByteArray(0)
+            return Response(code, bytes)
         } finally {
             conn.disconnect()
         }
@@ -132,12 +148,87 @@ class OneDrive(context: Context) {
         return accessToken!!
     }
 
-    /** Uploads one thought; throws on failure so the caller keeps it in the outbox. */
+    /** Uploads one captured thought (a name clash is renamed); throws so it stays in the outbox. */
     fun upload(relativePath: String, content: ByteArray) {
-        var r = request(GraphPaths.uploadUrl(relativePath), "PUT", content, auth(token()))
-        if (r.code == 401) r = request(GraphPaths.uploadUrl(relativePath), "PUT", content, auth(token(forceRefresh = true)))
-        if (r.code !in 200..299) throw IOException("OneDrive said ${r.code}: ${r.body.take(200)}")
+        val r = graph(GraphPaths.uploadUrl(relativePath), "PUT", content)
+        if (r.code !in 200..299) fail("upload", r)
     }
 
     private fun auth(t: String) = mapOf("Authorization" to "Bearer $t", "Content-Type" to "text/markdown; charset=utf-8")
+
+    /** A Graph call with the access token, refreshed once on 401. */
+    private fun graph(url: String, method: String, body: ByteArray? = null, extra: Map<String, String> = emptyMap()): Response {
+        var r = request(url, method, body, auth(token()) + extra)
+        if (r.code == 401) r = request(url, method, body, auth(token(forceRefresh = true)) + extra)
+        return r
+    }
+
+    private fun fail(what: String, r: Response): Nothing =
+        throw IOException("OneDrive said ${r.code} to $what")  // no body: it can echo file names
+
+    /** A page of changes in the vault folder since `link` (null: everything). */
+    fun delta(link: String?): DeltaPage {
+        val r = graph(link ?: GraphPaths.DELTA, "GET")
+        if (r.code == 410) throw DeltaExpired()
+        if (r.code != 200) fail("delta", r)
+        val j = JSONObject(r.body)
+        val arr = j.optJSONArray("value")
+        val items = (0 until (arr?.length() ?: 0)).map { i ->
+            val o = arr!!.getJSONObject(i)
+            val parent = o.optJSONObject("parentReference")?.optString("path").orEmpty()
+            val name = o.optString("name")
+            Item(
+                id = o.getString("id"),
+                path = if (parent.isNotEmpty() && name.isNotEmpty()) GraphPaths.relativePath(parent, name) else null,
+                eTag = o.optString("eTag"),
+                folder = o.has("folder") || o.has("root"),
+                deleted = o.has("deleted"),
+            )
+        }
+        return DeltaPage(items, j.optString("@odata.nextLink").ifEmpty { null }, j.optString("@odata.deltaLink").ifEmpty { null })
+    }
+
+    fun downloadById(id: String): ByteArray {
+        val r = graph(GraphPaths.contentById(id), "GET")
+        if (r.code != 200) fail("download", r)
+        return r.bytes
+    }
+
+    /** The current version of a file, or null if it isn't there: (content, eTag, id). */
+    fun fetch(path: String): Triple<ByteArray, String, String>? {
+        val meta = graph(GraphPaths.itemUrl(path), "GET")
+        if (meta.code == 404) return null
+        if (meta.code != 200) fail("item", meta)
+        val j = JSONObject(meta.body)
+        val id = j.getString("id")
+        return Triple(downloadById(id), j.optString("eTag"), id)
+    }
+
+    private fun etagAndId(r: Response): Pair<String, String> {
+        val j = JSONObject(r.body.ifEmpty { "{}" })
+        return j.optString("eTag") to j.optString("id")
+    }
+
+    /** Creates a file that must not exist yet. Returns (eTag, id). */
+    fun uploadNew(path: String, content: ByteArray): Pair<String, String> {
+        val r = graph(GraphPaths.uploadUrl(path, "fail"), "PUT", content)
+        if (r.code == 409) throw AlreadyExists(path)
+        if (r.code !in 200..299) fail("upload", r)
+        return etagAndId(r)
+    }
+
+    /** Replaces a file only if OneDrive still has the version `etag`. Returns (eTag, id). */
+    fun uploadIfMatch(path: String, content: ByteArray, etag: String): Pair<String, String> {
+        val r = graph(GraphPaths.uploadUrl(path, "replace"), "PUT", content, mapOf("If-Match" to etag))
+        if (r.code == 412) throw Changed(path)
+        if (r.code !in 200..299) fail("upload", r)
+        return etagAndId(r)
+    }
+
+    /** Deletes a file if OneDrive still has the version `etag`; a file already gone is fine. */
+    fun delete(path: String, etag: String?) {
+        val r = graph(GraphPaths.itemUrl(path), "DELETE", null, etag?.let { mapOf("If-Match" to it) } ?: emptyMap())
+        if (r.code == 412) throw Changed(path)
+        if (r.code != 204 && r.code != 404) fail("delete", r)
+    }
 }

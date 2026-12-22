@@ -112,4 +112,5 @@ chaquopy {
 
 dependencies {
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")  // Android's org.json is only a stub in JVM tests
 }

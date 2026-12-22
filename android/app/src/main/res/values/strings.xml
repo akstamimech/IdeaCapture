@@ -53,4 +53,12 @@
     <string name="tile_label">Idea</string>
     <string name="widget_label">New idea</string>
     <string name="notices_channel">Notices</string>
+    <string name="checkin_title">Check-in</string>
+    <string name="reading_notes">Reading your notes…</string>
+    <string name="preparing">Preparing your check-in…</string>
+    <string name="saving">Saving…</string>
+    <string name="saved_offline">Saved. It will reach OneDrive when you are online.</string>
+    <string name="try_again">Try again</string>
+    <string name="couldnt_prepare">Couldn\'t prepare the check-in. Try again in a moment.</string>
+    <string name="connect_onedrive_first">Connect OneDrive in Settings first, so the phone has a copy of your notes.</string>
 </resources>

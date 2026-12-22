@@ -90,3 +90,19 @@ class OutboxGroupTest {
         assertEquals(listOf("thoughts/2026/12/2026-12-22_090000_a.md"), box.pending().map { it.relativePath })
     }
 }
+
+class OutboxCaptureReplacedTest {
+    @Test
+    fun aCheckinsVersionReplacesAQueuedCaptureOfTheSameNote() {
+        val box = Outbox(Files.createTempDirectory("outbox").toFile())
+        val vault = Files.createTempDirectory("vault").toFile()
+        val path = "thoughts/2026/12/2026-12-22_090000_a.md"
+        box.add(ThoughtFile(path, "captured", "1"))
+        File(vault, "a.md").writeText("captured, then let go")
+        box.addGroup("g1", listOf(GroupItem(path, Pending.Kind.NEW, null, File(vault, "a.md"))))
+        val pending = box.pending()
+        assertEquals(listOf(path), pending.map { it.relativePath })
+        assertEquals("g1", pending[0].group)
+        assertEquals("captured, then let go", pending[0].file.readText())
+    }
+}

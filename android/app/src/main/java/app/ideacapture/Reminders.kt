@@ -122,6 +122,7 @@ object Reminders {
     fun refresh(ctx: Context, sync: Boolean = false) {
         val now = ZonedDateTime.now()
         val s = schedule(ctx)
+        alarm(ctx, now.plusHours(1))  // fallback first: if this check is cut short, reminders still come back
         val kind = ReminderTimes.dueKind(now, s)
         var done = kind == null || doneToday(ctx, kind, now)
         if (!done && sync) {

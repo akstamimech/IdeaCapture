@@ -156,6 +156,7 @@ object Sync {
         var link = mirror.deltaLink
         var count = 0
         var scheduleChanged = false
+        var skipped = false  // a change on OneDrive waits behind the phone's own edit
         while (true) {
             val page = try {
                 drive.delta(link)
@@ -173,11 +174,14 @@ object Sync {
                     if (path !in waiting) {
                         mirror.removeRemote(path)
                         count++
-                    }
+                    } else skipped = true
                     continue
                 }
                 if (old != null && old != path && old !in waiting) mirror.removeRemote(old)
-                if (path in waiting) continue  // the phone's own edit is on its way up
+                if (path in waiting) {  // the phone's own edit is on its way up
+                    skipped = true
+                    continue
+                }
                 if (mirror.etag(path) != item.eTag || !File(mirror.dir, path).exists()) {
                     mirror.applyRemote(path, drive.downloadById(item.id), item.eTag, item.id)
                     count++
@@ -188,7 +192,8 @@ object Sync {
                 link = page.nextLink
                 continue
             }
-            mirror.deltaLink = page.deltaLink
+            // Keep the old position if anything was skipped, so those changes are read again later.
+            if (!skipped) mirror.deltaLink = page.deltaLink
             break
         }
         Prefs(ctx).lastSync = System.currentTimeMillis()

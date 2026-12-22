@@ -47,8 +47,14 @@ class Outbox(val dir: File) {
         write(File(dir, t.relativePath.replace("/", "~")), t.content.toByteArray(Charsets.UTF_8))
     }
 
-    /** One check-in's files, in order: the record first. Written before any is visible. */
+    /**
+     * One check-in's files, in order: the record first. All data is written first, then each
+     * .meta (what makes an entry visible), the record's last, so a crash never leaves a group
+     * without its record. A queued capture of the same note is replaced by the group's version.
+     */
     fun addGroup(group: String, items: List<GroupItem>) {
+        for (item in items) File(dir, item.relativePath.replace("/", "~")).delete()
+        val metas = mutableListOf<Pair<File, ByteArray>>()
         items.forEachIndexed { i, item ->
             val name = "$group~$i~" + item.relativePath.replace("/", "~")
             val meta = Properties().apply {
@@ -61,8 +67,9 @@ class Outbox(val dir: File) {
             write(File(dir, "$name.data"), item.source?.readBytes() ?: ByteArray(0))
             val out = java.io.ByteArrayOutputStream()
             meta.store(out, null)
-            write(File(dir, "$name.meta"), out.toByteArray())
+            metas.add(File(dir, "$name.meta") to out.toByteArray())
         }
+        for ((file, bytes) in metas.drop(1) + metas.take(1)) write(file, bytes)
     }
 
     fun pending(): List<Pending> {

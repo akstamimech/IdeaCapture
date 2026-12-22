@@ -614,7 +614,11 @@ class CheckinActivity : Activity() {
         box.addGroup(group, items)
         Log.i(TAG, "Saved check-in (${items.size} files)")
         return try {
-            val (result, _) = Uploads.sendGroup(OneDrive(ctx), mirror, box, group, box.pending().filter { it.group == group })
+            val (result, _) = synchronized(Uploads.lock) {
+                val mine = box.pending().filter { it.group == group }
+                if (mine.isEmpty()) Uploads.GroupResult.SENT to 0  // the upload job sent it meanwhile
+                else Uploads.sendGroup(OneDrive(ctx), mirror, box, group, mine)
+            }
             if (result == Uploads.GroupResult.LAPTOP_WON) SaveOutcome.LAPTOP_WON else SaveOutcome.SENT
         } catch (e: Exception) {
             Log.i(TAG, "Check-in queued until OneDrive can be reached (${e.javaClass.simpleName})")

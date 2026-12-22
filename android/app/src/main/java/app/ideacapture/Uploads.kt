@@ -33,7 +33,12 @@ object Uploads {
      * Returns how many files were sent; stops at the first network or sign-in error (the rest
      * waits for the next run). Runs on a background thread.
      */
-    fun runNow(context: Context): Int {
+    /** One upload at a time across the app (the job, Settings and a check-in being saved). */
+    val lock = Any()
+
+    fun runNow(context: Context): Int = synchronized(lock) { runLocked(context) }
+
+    private fun runLocked(context: Context): Int {
         val prefs = Prefs(context)
         val box = outbox(context)
         val drive = OneDrive(context)
@@ -42,7 +47,10 @@ object Uploads {
         val all = box.pending()
         try {
             for (p in all.filter { it.group == null }) {
-                drive.upload(p.relativePath, p.file.readBytes())
+                val bytes = p.file.readBytes()
+                val (etag, id) = drive.upload(p.relativePath, bytes)
+                // Remember what reached OneDrive, so later check-in edits on it merge correctly.
+                if (etag.isNotEmpty() && File(mirror.dir, p.relativePath).exists()) mirror.setBase(p.relativePath, bytes, etag, id)
                 box.remove(p)
                 done++
             }
@@ -74,13 +82,22 @@ object Uploads {
                     mirror.setBase(p.relativePath, bytes, etag, id)
                 } catch (e: OneDrive.AlreadyExists) {
                     if (p.order == 0) {
-                        // The record: the laptop answered first. Put the copy back; drop the group.
-                        mirror.restore(items.map { it.relativePath })
-                        box.removeGroup(group)
-                        Log.i(TAG, "A check-in record already existed on OneDrive; the phone's answers were not applied")
-                        return GroupResult.LAPTOP_WON to sent
+                        val remote = drive.fetch(p.relativePath)
+                        if (remote != null && remote.first.contentEquals(bytes)) {
+                            mirror.setBase(p.relativePath, bytes, remote.second, remote.third)  // ours, sent before
+                        } else {
+                            // The laptop answered first. Bring the copy up to OneDrive's versions; drop the group.
+                            for (path in items.map { it.relativePath }) {
+                                val r = drive.fetch(path)
+                                if (r == null) mirror.removeRemote(path) else mirror.applyRemote(path, r.first, r.second, r.third)
+                            }
+                            box.removeGroup(group)
+                            Log.i(TAG, "A check-in record already existed on OneDrive; the phone's answers were not applied")
+                            return GroupResult.LAPTOP_WON to sent
+                        }
+                    } else {
+                        mergeOnto(drive, mirror, p.relativePath, bytes)
                     }
-                    mergeOnto(drive, mirror, p.relativePath, bytes)
                 }
                 Pending.Kind.CHANGED -> {
                     val etag = p.baseEtag ?: mirror.etag(p.relativePath)

@@ -39,10 +39,10 @@ class OneDrive(context: Context) {
     data class DeltaPage(val items: List<Item>, val nextLink: String?, val deltaLink: String?)
 
     /** The file already exists on OneDrive (a check-in record: someone answered first). */
-    class AlreadyExists(path: String) : IOException("already on OneDrive: $path")
+    class AlreadyExists(@Suppress("UNUSED_PARAMETER") path: String) : IOException("already on OneDrive")
 
     /** OneDrive has a newer version than the one the phone edited. */
-    class Changed(path: String) : IOException("changed on OneDrive: $path")
+    class Changed(@Suppress("UNUSED_PARAMETER") path: String) : IOException("changed on OneDrive")
 
     /** The saved delta position is too old; start again from scratch. */
     class DeltaExpired : IOException("delta position expired")
@@ -149,9 +149,10 @@ class OneDrive(context: Context) {
     }
 
     /** Uploads one captured thought (a name clash is renamed); throws so it stays in the outbox. */
-    fun upload(relativePath: String, content: ByteArray) {
+    fun upload(relativePath: String, content: ByteArray): Pair<String, String> {
         val r = graph(GraphPaths.uploadUrl(relativePath), "PUT", content)
         if (r.code !in 200..299) fail("upload", r)
+        return etagAndId(r)
     }
 
     private fun auth(t: String) = mapOf("Authorization" to "Bearer $t", "Content-Type" to "text/markdown; charset=utf-8")

@@ -23,3 +23,19 @@ def vault(tmp_path) -> Path:
     root = tmp_path / "Idea Vault"
     ensure_vault(root)
     return root
+
+
+def new_tk():
+    """tk.Tk(), retried: on some Windows PCs Tk intermittently fails to read its own startup
+    files ("Can't find a usable init.tcl ... couldn't read file") when many roots are created.
+    Only that startup error is retried; anything else, and every assertion, fails as usual."""
+    import time
+    import tkinter as tk
+
+    for attempt in range(3):
+        try:
+            return tk.Tk()
+        except tk.TclError as exc:
+            if "usable" not in str(exc) or attempt == 2:
+                raise
+            time.sleep(0.5)

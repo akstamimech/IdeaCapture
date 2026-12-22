@@ -57,7 +57,8 @@ def full_daily():
 
 @pytest.fixture
 def root():
-    r = tk.Tk()
+    from conftest import new_tk
+    r = new_tk()
     r.withdraw()
     yield r
     r.destroy()

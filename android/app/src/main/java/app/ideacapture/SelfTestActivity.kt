@@ -20,8 +20,14 @@ class SelfTestActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val app = applicationContext
+        val fireReminder = intent.getBooleanExtra("fire_reminder", false)
         Thread {
             try {
+                if (fireReminder) {
+                    Reminders.refresh(app)
+                    Log.i(TAG, "SelfTest reminder checked")
+                    return@Thread
+                }
                 Log.i(TAG, run(app))
             } catch (e: Throwable) {
                 Log.e(TAG, "SelfTest FAIL ${e.javaClass.simpleName}: ${e.message}")

@@ -12,7 +12,9 @@ import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
+import android.text.InputType
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
@@ -22,7 +24,7 @@ import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 
-/** OneDrive sign-in, the button test and the other ways to open capture. */
+/** Setup: OneDrive, the Claude key, reminders, check in now, the button and other ways to open capture. */
 class SettingsActivity : Activity(), SharedPreferences.OnSharedPreferenceChangeListener {
     private lateinit var prefs: Prefs
     private lateinit var drive: OneDrive
@@ -33,6 +35,9 @@ class SettingsActivity : Activity(), SharedPreferences.OnSharedPreferenceChangeL
     private lateinit var keyStatus: TextView
     private lateinit var learnButton: Button
     private lateinit var useKeyButton: Button
+    private lateinit var syncStatus: TextView
+    private lateinit var claudeStatus: TextView
+    private lateinit var reminderStatus: TextView
     @Volatile private var signingIn = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -45,7 +50,11 @@ class SettingsActivity : Activity(), SharedPreferences.OnSharedPreferenceChangeL
         }
         setContentView(ScrollView(this).apply { addView(col) })
         title = getString(R.string.settings)
+        para(getString(R.string.setup_intro))
+        button(getString(R.string.checkin_now)) { startActivity(Intent(this, CheckinActivity::class.java)) }
         buildOneDrive()
+        buildClaude()
+        buildReminders()
         buildButton()
         buildShortcuts()
     }
@@ -54,6 +63,8 @@ class SettingsActivity : Activity(), SharedPreferences.OnSharedPreferenceChangeL
         super.onResume()
         prefs.sp.registerOnSharedPreferenceChangeListener(this)
         refresh()
+        val app = applicationContext
+        Thread { runCatching { Reminders.refresh(app) } }.start()
     }
 
     override fun onPause() {
@@ -100,6 +111,8 @@ class SettingsActivity : Activity(), SharedPreferences.OnSharedPreferenceChangeL
         }
         button(getString(R.string.connect_onedrive)) { prefs.clientId = clientId.text.toString(); signIn() }
         button(getString(R.string.disconnect_onedrive)) { drive.signOut(); refresh() }
+        syncStatus = para()
+        button(getString(R.string.sync_now)) { syncNow() }
         uploadStatus = para()
         button(getString(R.string.upload_now)) {
             Thread {
@@ -130,6 +143,7 @@ class SettingsActivity : Activity(), SharedPreferences.OnSharedPreferenceChangeL
                     if (done) {
                         Uploads.schedule(this)
                         Toast.makeText(this, R.string.connected, Toast.LENGTH_SHORT).show()
+                        syncNow()
                     } else {
                         driveStatus.text = getString(R.string.code_expired)
                     }
@@ -152,6 +166,69 @@ class SettingsActivity : Activity(), SharedPreferences.OnSharedPreferenceChangeL
         codeView.visibility = View.VISIBLE
         driveStatus.text = getString(R.string.enter_code)
         startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(code.verificationUri)))
+    }
+
+    private fun syncNow() {
+        syncStatus.text = getString(R.string.syncing)
+        val app = applicationContext
+        Thread {
+            val message = try {
+                val n = Sync.down(app)
+                prefs.lastSyncError = ""
+                Reminders.refresh(app)
+                getString(R.string.synced_n, n)
+            } catch (e: Exception) {
+                prefs.lastSyncError = e.message ?: e.javaClass.simpleName
+                null
+            }
+            runOnUiThread {
+                message?.let { Toast.makeText(this, it, Toast.LENGTH_SHORT).show() }
+                refresh()
+            }
+        }.start()
+    }
+
+    // -- Claude -------------------------------------------------------------------------------
+    private fun buildClaude() {
+        heading(getString(R.string.claude_heading))
+        para(getString(R.string.claude_help))
+        val field = EditText(this).apply {
+            hint = getString(R.string.claude_key_hint)
+            setSingleLine()
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        col.addView(field)
+        claudeStatus = para()
+        button(getString(R.string.save_claude_key)) {
+            val key = field.text.toString().trim()
+            if (key.isNotEmpty()) {
+                ClaudeKey.set(this, key)
+                field.setText("")
+                refresh()
+            }
+        }
+        button(getString(R.string.remove_claude_key)) { ClaudeKey.clear(this); refresh() }
+    }
+
+    // -- Reminders ------------------------------------------------------------------------------
+    private fun buildReminders() {
+        heading(getString(R.string.reminders_heading))
+        reminderStatus = para()
+        para(getString(R.string.reminders_help))
+        if (Build.VERSION.SDK_INT >= 33) {
+            button(getString(R.string.allow_notifications)) {
+                requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 7)
+            }
+        }
+        button(getString(R.string.allow_background)) {
+            val pm = getSystemService(PowerManager::class.java)
+            if (pm.isIgnoringBatteryOptimizations(packageName)) {
+                Toast.makeText(this, R.string.background_already, Toast.LENGTH_SHORT).show()
+            } else {
+                @Suppress("BatteryLife")
+                startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+            }
+        }
     }
 
     // -- The button -----------------------------------------------------------------------
@@ -227,6 +304,15 @@ class SettingsActivity : Activity(), SharedPreferences.OnSharedPreferenceChangeL
                 if (TokenStore(this).connected) R.string.status_connected else R.string.status_not_connected,
             )
         }
+        syncStatus.text = when {
+            prefs.clientId.isEmpty() -> getString(R.string.sync_need_client_id)
+            !TokenStore(this).connected -> getString(R.string.sync_not_connected)
+            prefs.lastSyncError.isNotEmpty() -> getString(R.string.sync_problem, prefs.lastSyncError)
+            prefs.lastSync == 0L -> getString(R.string.sync_never)
+            else -> getString(R.string.sync_last, android.text.format.DateUtils.getRelativeTimeSpanString(prefs.lastSync))
+        }
+        claudeStatus.text = getString(if (ClaudeKey.get(this).isNullOrBlank()) R.string.claude_no_key else R.string.claude_key_saved)
+        reminderStatus.text = ReminderTimes.summary(Reminders.schedule(this))
         val waiting = Uploads.outbox(this).pending().size
         uploadStatus.text = if (prefs.lastUploadError.isNotEmpty() && waiting > 0) {
             getString(R.string.status_waiting_error, waiting, prefs.lastUploadError)

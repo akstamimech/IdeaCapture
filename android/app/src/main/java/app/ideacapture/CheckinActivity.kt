@@ -573,6 +573,7 @@ class CheckinActivity : Activity() {
                         message.text = t("save_failed")
                     }
                     else -> {
+                        Thread { runCatching { Reminders.checkinSaved(ctx) } }.start()
                         val note = when (outcome) {
                             SaveOutcome.LAPTOP_WON -> Uploads.LAPTOP_WON
                             SaveOutcome.QUEUED -> getString(R.string.saved_offline)

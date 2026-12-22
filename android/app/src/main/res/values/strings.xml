@@ -54,6 +54,9 @@
     <string name="widget_label">New idea</string>
     <string name="notices_channel">Notices</string>
     <string name="checkin_title">Check-in</string>
+    <string name="reminder_channel">Check-in reminder</string>
+    <string name="reminder_title">Check-in ready</string>
+    <string name="reminder_text">Your daily check-in is waiting. Tap to answer.</string>
     <string name="reading_notes">Reading your notes…</string>
     <string name="preparing">Preparing your check-in…</string>
     <string name="saving">Saving…</string>
@@ -61,4 +64,26 @@
     <string name="try_again">Try again</string>
     <string name="couldnt_prepare">Couldn\'t prepare the check-in. Try again in a moment.</string>
     <string name="connect_onedrive_first">Connect OneDrive in Settings first, so the phone has a copy of your notes.</string>
+    <string name="setup_intro">To set up: connect OneDrive, add your Claude key, then allow reminders. Your check-in runs here or on your laptop, whichever you answer first.</string>
+    <string name="checkin_now">Check in now</string>
+    <string name="sync_now">Sync now</string>
+    <string name="syncing">Syncing your notes…</string>
+    <string name="synced_n">Synced (%1$d changed)</string>
+    <string name="sync_need_client_id">Add your app\'s client ID first, then connect.</string>
+    <string name="sync_not_connected">Not connected, so the phone can\'t copy your notes yet.</string>
+    <string name="sync_problem">Last sync didn\'t work: %1$s</string>
+    <string name="sync_never">Not synced yet.</string>
+    <string name="sync_last">Last synced %1$s</string>
+    <string name="claude_heading">Claude</string>
+    <string name="claude_help">Your Anthropic API key, for the brief, ratings and \"Make it concrete\". It stays encrypted on this phone and is never written to your vault. Without it, check-ins still work without those parts.</string>
+    <string name="claude_key_hint">Paste your API key</string>
+    <string name="save_claude_key">Save key</string>
+    <string name="remove_claude_key">Remove key</string>
+    <string name="claude_no_key">No key saved.</string>
+    <string name="claude_key_saved">Key saved.</string>
+    <string name="reminders_heading">Reminders</string>
+    <string name="reminders_help">The phone can\'t open a check-in by itself, so it shows a reminder until you answer here or on your laptop. The times come from your laptop.</string>
+    <string name="allow_notifications">Allow notifications</string>
+    <string name="allow_background">Don\'t let Android stop reminders</string>
+    <string name="background_already">Already allowed.</string>
 </resources>

@@ -155,6 +155,7 @@ object Sync {
         val waiting = Uploads.outbox(ctx).pending().map { it.relativePath }.toSet()
         var link = mirror.deltaLink
         var count = 0
+        var scheduleChanged = false
         while (true) {
             val page = try {
                 drive.delta(link)
@@ -180,6 +181,7 @@ object Sync {
                 if (mirror.etag(path) != item.eTag || !File(mirror.dir, path).exists()) {
                     mirror.applyRemote(path, drive.downloadById(item.id), item.eTag, item.id)
                     count++
+                    if (path == ".app/schedule.json") scheduleChanged = true
                 }
             }
             if (page.nextLink != null) {
@@ -190,6 +192,7 @@ object Sync {
             break
         }
         Prefs(ctx).lastSync = System.currentTimeMillis()
+        if (scheduleChanged) runCatching { Reminders.refresh(ctx) }  // the laptop's check-in times changed
         Log.i(TAG, "Synced $count files")
         return count
     }

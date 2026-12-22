@@ -151,3 +151,55 @@ def test_fast_embedder_keeps_model_in_given_folder(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "fastembed", types.SimpleNamespace(TextEmbedding=FakeTE))
     FastEmbedder(cache_dir=tmp_path / "models").embed(["x"])
     assert seen["cache_dir"] == str(tmp_path / "models") and seen["name"] == FastEmbedder.MODEL
+
+
+# -- the read-only index the phone uses ---------------------------------------------------------
+
+def _published(tmp_path, ts):
+    from echoes import PublishedIndex
+    full = EchoIndex(tmp_path / "i.npz", FakeEmbedder(TABLE))
+    full.sync(ts)
+    return full, PublishedIndex(tmp_path / "i.npz")
+
+
+def test_published_index_matches_full_index_for_known(tmp_path):
+    ts = [thought("a", "dutch", D0), thought("b", "half dutch", D0), thought("c", "drone", D0),
+          thought("t", "dutch again", TODAY)]
+    full, pub = _published(tmp_path, ts)
+    assert pub.known(ts[-1])
+    assert pub.nearest(ts[-1], 3, TODAY) == full.nearest(ts[-1], 3, TODAY)
+    assert pub.echoes(ts[-1], 0.75, TODAY) == full.echoes(ts[-1], 0.75, TODAY)
+    pub.sync(ts + [thought("new", "brand new", TODAY)])  # a no-op: never embeds
+    assert pub.ids == full.ids
+
+
+def test_published_index_unknown_thought_has_no_matches_and_known_false(tmp_path):
+    ts = [thought("a", "dutch", D0), thought("t", "dutch again", TODAY)]
+    _, pub = _published(tmp_path, ts)
+    new = thought("n", "dutch today", TODAY)
+    edited = thought("t", "dutch again, but edited", TODAY)
+    assert not pub.known(new) and pub.nearest(new, 5, TODAY) == [] and pub.echoes(new, 0.1, TODAY) == []
+    assert not pub.known(edited) and pub.echoes(edited, 0.1, TODAY) == []
+
+
+def test_published_index_missing_file_knows_nothing(tmp_path):
+    from echoes import PublishedIndex
+    pub = PublishedIndex(tmp_path / "nothing.npz")
+    t = thought("a", "dutch", D0)
+    assert not pub.known(t) and pub.echoes(t, 0.1, TODAY) == []
+
+
+def test_safe_index_over_published_refuses_personal(tmp_path):
+    from echoes import SafeIndex
+    _, pub = _published(tmp_path, [thought("a", "dutch", D0)])
+    safe = SafeIndex(pub)
+    with pytest.raises(PrivacyError):
+        safe.echoes(thought("p", "dutch", TODAY, private=True), 0.1, TODAY)
+    assert safe.known(thought("a", "dutch", D0)) is True
+    assert safe.known(thought("z", "nope", D0)) is False
+
+
+def test_safe_index_known_defaults_to_true_for_full_index(tmp_path):
+    from echoes import SafeIndex
+    safe = SafeIndex(EchoIndex(tmp_path / "i.npz", FakeEmbedder(TABLE)))
+    assert safe.known(thought("a", "dutch", D0)) is True

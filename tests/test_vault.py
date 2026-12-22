@@ -176,3 +176,54 @@ def test_logs_never_name_personal_thoughts(vault, now, caplog):
     assert caplog.records, "expected warnings to be logged"
     for word in ("secret", "other-secret", "hidden", "personal-words"):
         assert word not in caplog.text
+
+
+# -- OneDrive conflict copies -------------------------------------------------------------------
+
+def _copy_with(path, suffix, mtime, **fields):
+    from vault import dump_document, parse_document
+    import os
+    meta, body = parse_document(path.read_text(encoding="utf-8"))
+    meta.update(fields)
+    copy = path.with_name(path.stem + suffix + ".md")
+    copy.write_text(dump_document(meta, body), encoding="utf-8")
+    os.utime(copy, (mtime, mtime))
+    return copy
+
+
+def test_fold_conflict_copies_merges_fields_newer_wins(vault, now):
+    import os
+    from vault import fold_conflict_copies, load_thought
+    p = save_thought(vault, "learn dutch", now=now)
+    original = _copy_with(p, "", 1000, later_until="2026-12-29", status="open")  # rewrites p itself
+    os.utime(p, (1000, 1000))
+    copy = _copy_with(p, "-DESKTOP-ABC", 2000, status="done")
+    meta_before = load_thought(copy).meta
+    assert "later_until" in meta_before  # the copy started from the same file
+    from vault import dump_document, parse_document
+    m, body = parse_document(copy.read_text(encoding="utf-8"))
+    m.pop("later_until")
+    copy.write_text(dump_document(m, body), encoding="utf-8")
+    os.utime(copy, (2000, 2000))
+    assert fold_conflict_copies(vault) == 1
+    ts = list(iter_thoughts(vault))
+    assert len(ts) == 1 and ts[0].path == p
+    assert ts[0].status == "done" and ts[0].meta["later_until"] == "2026-12-29"
+    assert not copy.exists()
+    moved = vault / ".app" / "conflicts" / copy.relative_to(vault)
+    assert moved.exists()
+    assert fold_conflict_copies(vault) == 0
+
+
+def test_fold_conflict_copies_personal_stays_personal_and_logs_no_words(vault, now, caplog):
+    import logging
+    from vault import fold_conflict_copies
+    caplog.set_level(logging.INFO)
+    p = save_thought(vault, "secret plan words", private=True, now=now)
+    import time
+    _copy_with(p, "-PHONE", time.time() + 100, status="let_go")  # the newer copy
+    assert fold_conflict_copies(vault) == 1
+    ts = list(iter_thoughts(vault, private=True))
+    assert len(ts) == 1 and ts[0].status == "let_go" and "personal" in ts[0].path.parts
+    assert list(iter_thoughts(vault)) == []
+    assert "secret" not in caplog.text and "plan-words" not in caplog.text

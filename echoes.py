@@ -132,6 +132,34 @@ class EchoIndex:
         return [(i, s) for i, s in self.nearest(thought, 5, before) if s >= threshold]
 
 
+class PublishedIndex(EchoIndex):
+    """The laptop's echo index as published in the vault (`.app/echo_index.npz`), read-only.
+
+    Used on the phone, which has no embedding model: thoughts the laptop has indexed (same id,
+    same text) get the same matches as on the laptop; anything else gets none, and `known` says
+    so, so the laptop can run the echo check later."""
+
+    def __init__(self, path: Path):
+        super().__init__(path, embedder=None)
+
+    def _save(self) -> None:  # never writes
+        pass
+
+    def known(self, thought: Thought) -> bool:
+        if thought.id not in self.ids:
+            return False
+        return self.hashes[self.ids.index(thought.id)] == _hash(thought.text)
+
+    def sync(self, thoughts: Iterable[Thought]) -> None:
+        guard_private(thoughts)
+
+    def nearest(self, thought: Thought, k: int, before: date) -> list[tuple[str, float]]:
+        guard_private([thought])
+        if not self.known(thought):
+            return []
+        return super().nearest(thought, k, before)
+
+
 class SafeIndex:
     """Wraps an EchoIndex so a failing model (offline first run, broken cache) never stops a
     check-in: it switches itself off and finds no echoes. Privacy errors still propagate."""
@@ -151,6 +179,11 @@ class SafeIndex:
         except Exception:
             logging.exception("Echo index unavailable; continuing without echoes")
             self.disabled = True
+
+    def known(self, thought: Thought) -> bool:
+        """False when the wrapped index can't check this thought (see PublishedIndex)."""
+        check = getattr(self.index, "known", None)
+        return True if check is None else bool(check(thought))
 
     def nearest(self, thought: Thought, k: int, before: date) -> list[tuple[str, float]]:
         guard_private([thought])

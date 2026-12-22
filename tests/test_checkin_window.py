@@ -57,7 +57,8 @@ def full_daily():
 
 @pytest.fixture
 def root():
-    r = tk.Tk()
+    from conftest import new_tk
+    r = new_tk()
     r.withdraw()
     yield r
     r.destroy()
@@ -601,3 +602,29 @@ def test_conflict_comes_first_and_a_blocked_decision_says_why(root):
     assert "different way" in w.message.cget("text")
     row, area = w.chip_rows["conflict:big|thought:o1"], w.card_area.canvas
     assert area.winfo_rooty() <= row.winfo_rooty() < area.winfo_rooty() + area.winfo_height()
+
+
+def test_daily_shows_changes_screen_when_held_changes(root):
+    plan = full_daily()
+    plan.held_changes = [("checkin_time", "Check-in at 21:00 instead of 18:00", "2026-12-14")]
+    plan.held_week = "2026-W51"
+    w, got = make(root, plan)
+    assert "changes" in w.screens
+    assert w.screens.index("changes") > w.screens.index("cards")
+    assert w.answers().changes == {"checkin_time": "later"}
+    w.change_vars["checkin_time"].set("confirm")
+    assert w.answers().changes == {"checkin_time": "confirm"}
+
+
+def test_width_stays_steady_when_a_title_is_wider_than_the_content(root, monkeypatch):
+    import checkin_window
+    monkeypatch.setitem(checkin_window.TITLES, "personal",
+                        "Personal thoughts (never sent to Claude) with a much longer title than any screen's content")
+    w, _ = make(root, full_weekly())
+    widths = set()
+    for i in range(len(w.screens)):
+        w.index = i
+        w._show()
+        root.update()
+        widths.add(w.winfo_width())
+    assert len(widths) == 1, widths

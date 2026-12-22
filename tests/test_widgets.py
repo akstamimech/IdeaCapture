@@ -15,7 +15,8 @@ OPTIONS = [("a", "Apple"), ("b", "Banana"), ("c", "Cherry")]
 
 @pytest.fixture
 def root():
-    r = tk.Tk()
+    from conftest import new_tk
+    r = new_tk()
     r.geometry("+0+0")
     yield r
     r.destroy()

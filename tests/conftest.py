@@ -23,3 +23,39 @@ def vault(tmp_path) -> Path:
     root = tmp_path / "Idea Vault"
     ensure_vault(root)
     return root
+
+
+def new_tk():
+    """tk.Tk(), retried: on some Windows PCs Tk intermittently fails to read its own startup
+    files ("Can't find a usable init.tcl", "invalid command name tcl_findLibrary") when many
+    roots are created. Only creating the root is retried; every assertion fails as usual."""
+    import time
+    import tkinter as tk
+
+    for attempt in range(3):
+        try:
+            return tk.Tk()
+        except tk.TclError as exc:
+            if attempt == 2:
+                raise
+            time.sleep(0.5)
+
+
+def retrying_tk_class():
+    """A tkinter.Tk subclass whose creation retries like new_tk(), for code that calls tk.Tk()
+    itself (the whole app). Patch it in with monkeypatch.setattr(tkinter, "Tk", ...)."""
+    import time
+    import tkinter as tk
+
+    class RetryTk(tk.Tk):
+        def __init__(self, *args, **kwargs):
+            for attempt in range(3):
+                try:
+                    super().__init__(*args, **kwargs)
+                    return
+                except tk.TclError:
+                    if attempt == 2:
+                        raise
+                    time.sleep(0.5)
+
+    return RetryTk

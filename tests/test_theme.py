@@ -62,7 +62,8 @@ needs_display = pytest.mark.skipif(os.name != "nt" and not os.environ.get("DISPL
 
 @pytest.fixture
 def root():
-    r = tk.Tk()
+    from conftest import new_tk
+    r = new_tk()
     r.withdraw()
     yield r
     r.destroy()

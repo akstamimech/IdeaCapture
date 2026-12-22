@@ -504,3 +504,115 @@ def test_deferred_conflict_carries_to_next_week_until_decided(vault, now):
     assert [c.new_id for c in nxt.deferred] == [new.id]
     update_thought(load_thought(new.path), today=date(2026, 12, 26), status="let_go")
     assert prepare_weekly(vault, date(2027, 1, 3), FakeIndex(), FakeAdvisor(), 0.75).deferred == []
+
+
+# -- echo catch-up for notes the phone couldn't check ------------------------------------------
+
+class KnownIndex(FakeIndex):
+    """A FakeIndex that, like the phone's published index, can't check some thoughts."""
+
+    def __init__(self, unknown=(), **kw):
+        super().__init__(**kw)
+        self.unknown = set(unknown)
+
+    def known(self, thought):
+        return thought.id not in self.unknown
+
+
+def test_unknown_new_notes_marked_echo_unchecked(vault, now):
+    a = save(vault, "phone idea", TODAY)
+    b = save(vault, "laptop idea", TODAY)
+    plan = prepare_daily(vault, TODAY, KnownIndex(unknown={a.id}), FakeAdvisor(), 0.75)
+    assert plan.unchecked == [a.id]
+    apply_daily(vault, plan, Answers(next_text="x"), now)
+    assert load_thought(a.path).meta.get("echo_checked") is False
+    assert "echo_checked" not in load_thought(b.path).meta
+
+
+def test_laptop_catches_up_echo_unchecked_note(vault, now):
+    earlier = save(vault, "learn dutch", date(2026, 11, 20))
+    phone = update_thought(save(vault, "dutch lessons", date(2026, 12, 5)), today=date(2026, 12, 5),
+                           checked_on="2026-12-05", echo_checked=False)
+    index = KnownIndex(echoes={phone.id: [(earlier.id, 0.9)]})
+    plan = prepare_daily(vault, TODAY, index, FakeAdvisor(), 0.75)
+    card = next(c for c in plan.cards if c.thought.id == phone.id)
+    assert [m.id for m, _ in card.related] == [earlier.id]
+    assert phone.id not in {t.id for t in plan.new}
+    apply_daily(vault, plan, Answers(cards={phone.id: "later"}, next_text="x"), now)
+    t = load_thought(phone.path)
+    assert t.meta["echo_of"] == [earlier.id] and t.meta["echo_checked"] is True
+    assert t.meta["checked_on"] == "2026-12-05"
+
+
+def test_echo_unchecked_without_match_gets_no_card_and_is_cleared(vault, now):
+    phone = update_thought(save(vault, "a lonely idea", date(2026, 12, 5)), today=date(2026, 12, 5),
+                           checked_on="2026-12-05", echo_checked=False)
+    plan = prepare_daily(vault, TODAY, KnownIndex(), FakeAdvisor(), 0.75)
+    assert phone.id not in {item.thought.id for item in plan.echoes}
+    apply_daily(vault, plan, Answers(next_text="x"), now)
+    t = load_thought(phone.path)
+    assert t.meta["echo_checked"] is True and "echo_of" not in t.meta
+
+
+def test_echo_unchecked_stays_marked_while_still_unknown(vault, now):
+    phone = update_thought(save(vault, "a phone idea", date(2026, 12, 5)), today=date(2026, 12, 5),
+                           checked_on="2026-12-05", echo_checked=False)
+    plan = prepare_daily(vault, TODAY, KnownIndex(unknown={phone.id}), FakeAdvisor(), 0.75)
+    apply_daily(vault, plan, Answers(next_text="x"), now)
+    assert load_thought(phone.path).meta["echo_checked"] is False
+
+
+def test_weekly_circling_sees_caught_up_echo(vault, now):
+    idea = save(vault, "learn dutch", date(2026, 11, 20))
+    echoes = {}
+    for n, d in enumerate((date(2026, 12, 15), date(2026, 12, 16))):
+        t = update_thought(save(vault, f"dutch again {n}", d), today=d, checked_on=d.isoformat(), echo_checked=False)
+        echoes[t.id] = [(idea.id, 0.9)]
+    day = date(2026, 12, 18)
+    plan = prepare_daily(vault, day, KnownIndex(echoes=echoes), FakeAdvisor(), 0.75)
+    apply_daily(vault, plan, Answers(next_text="x"), at(day))
+    weekly = prepare_weekly(vault, SUNDAY, FakeIndex(), FakeAdvisor(), 0.75)
+    assert idea.id in {item.thought.id for item in weekly.circling}
+
+
+# -- held settings changes after a review done on the phone ------------------------------------
+
+def _weekly(vault, now, d, device):
+    from checkins import WeeklyRecord, iso_week, write_weekly
+    write_weekly(vault, WeeklyRecord(iso_week(d), d, now, None, None, None, [], device=device))
+
+
+def test_needs_held_changes_after_phone_review(vault, now):
+    from checkin_flow import needs_held_changes
+    _weekly(vault, now, SUNDAY, "phone")
+    assert needs_held_changes(vault, date(2026, 12, 21)) == "2026-W51"
+
+
+def test_no_held_changes_after_laptop_review(vault, now):
+    from checkin_flow import needs_held_changes
+    _weekly(vault, now, SUNDAY, "laptop")
+    assert needs_held_changes(vault, date(2026, 12, 21)) is None
+
+
+def test_held_changes_too_old_are_left_for_the_next_review(vault, now):
+    from checkin_flow import needs_held_changes
+    _weekly(vault, now, SUNDAY, "phone")
+    assert needs_held_changes(vault, date(2027, 1, 5)) is None
+
+
+def test_held_changes_asked_once(vault, now):
+    from checkin_flow import needs_held_changes
+    _weekly(vault, now, SUNDAY, "phone")
+    monday = date(2026, 12, 21)
+    plan = prepare_daily(vault, monday, FakeIndex(), FakeAdvisor(), 0.75)
+    plan.held_changes = [("checkin_time", "Check-in at 21:00 instead of 18:00", "2026-12-14")]
+    plan.held_week = needs_held_changes(vault, monday)
+    rec = apply_daily(vault, plan, Answers(next_text="x", changes={"checkin_time": "later"}), at(monday, 18))
+    assert rec.held_asked == "2026-W51" and load_daily(vault, monday).held_asked == "2026-W51"
+    assert needs_held_changes(vault, date(2026, 12, 22)) is None
+
+
+def test_daily_without_held_changes_records_none(vault, now):
+    plan = prepare_daily(vault, TODAY, FakeIndex(), FakeAdvisor(), 0.75)
+    assert plan.held_changes == [] and plan.held_week is None
+    assert apply_daily(vault, plan, Answers(next_text="x"), now).held_asked is None

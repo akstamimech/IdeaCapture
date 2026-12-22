@@ -12,7 +12,10 @@ package app.ideacapture
 object FrontMatter {
     private val KEY = Regex("^([A-Za-z_][A-Za-z0-9_-]*):(.*)$")
 
-    /** Fields in order, and the rest of the file after the closing "---" line. */
+    /** "\r\n" if the file uses Windows line endings (files the laptop wrote), else "\n". */
+    fun eol(text: String): String = if (text.contains("\r\n")) "\r\n" else "\n"
+
+    /** Fields in order, and the rest of the file after the closing "---" line ("\n" line endings). */
     fun parse(text: String): Pair<LinkedHashMap<String, String>, String> {
         val t = text.replace("\r\n", "\n")
         require(t.startsWith("---\n")) { "missing header" }
@@ -42,8 +45,10 @@ object FrontMatter {
         return fields to rest
     }
 
-    fun serialize(fields: Map<String, String>, rest: String): String =
-        "---\n" + fields.entries.joinToString("\n") { (k, v) -> "$k:$v" } + "\n---\n" + rest
+    fun serialize(fields: Map<String, String>, rest: String, eol: String = "\n"): String {
+        val text = "---\n" + fields.entries.joinToString("\n") { (k, v) -> "$k:$v" } + "\n---\n" + rest
+        return if (eol == "\n") text else text.replace("\n", eol)
+    }
 
     /**
      * My edits (base → mine) applied onto theirs, field by field, where theirs still has base's
@@ -62,7 +67,7 @@ object FrontMatter {
             val mine2 = m[k]
             if (mine2 == null) out.remove(k) else out[k] = mine2
         }
-        return serialize(out, tRest)
+        return serialize(out, tRest, eol(theirs))
     }
 
     /** Fields I changed that theirs changed too, so my value was dropped. */

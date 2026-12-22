@@ -65,7 +65,7 @@ class FrontMatterTest {
         for (f in files) {
             val text = f.readText()
             val (fields, body) = FrontMatter.parse(text)
-            assertEquals(f.name, text, FrontMatter.serialize(fields, body))
+            assertEquals(f.name, text, FrontMatter.serialize(fields, body, FrontMatter.eol(text)))
         }
     }
 
@@ -99,6 +99,15 @@ class FrontMatterTest {
         val base = edit(note, "later_until" to " '2026-12-29'")
         val mine = edit(base, "later_until" to null)
         assertTrue(!FrontMatter.mergeEdits(base, mine, base)!!.contains("later_until"))
+    }
+
+    @Test
+    fun mergeKeepsTheirLineEndings() {
+        val crlf = note.replace("\n", "\r\n")
+        val mine = edit(note, "status" to " done")
+        val merged = FrontMatter.mergeEdits(note, mine, crlf)!!
+        assertTrue(merged.contains("status: done\r\n"))
+        assertTrue(!merged.replace("\r\n", "").contains("\n"))
     }
 
     @Test

@@ -32,13 +32,18 @@ def test_palettes_have_readable_contrast(p):
 
 
 def test_detect_dark_falls_back_to_light(monkeypatch):
-    import darkdetect
+    darkdetect = pytest.importorskip("darkdetect")
     monkeypatch.setattr(darkdetect, "isDark", lambda: None)
     assert detect_dark() is False
     monkeypatch.setattr(darkdetect, "isDark", lambda: (_ for _ in ()).throw(OSError("registry")))
     assert detect_dark() is False
     monkeypatch.setattr(darkdetect, "isDark", lambda: True)
     assert detect_dark() is True
+    monkeypatch.setitem(sys.modules, "darkdetect", None)
+    assert detect_dark() is False
+
+
+def test_detect_dark_without_the_package(monkeypatch):
     monkeypatch.setitem(sys.modules, "darkdetect", None)
     assert detect_dark() is False
 

@@ -27,8 +27,8 @@ def vault(tmp_path) -> Path:
 
 def new_tk():
     """tk.Tk(), retried: on some Windows PCs Tk intermittently fails to read its own startup
-    files ("Can't find a usable init.tcl ... couldn't read file") when many roots are created.
-    Only that startup error is retried; anything else, and every assertion, fails as usual."""
+    files ("Can't find a usable init.tcl", "invalid command name tcl_findLibrary") when many
+    roots are created. Only creating the root is retried; every assertion fails as usual."""
     import time
     import tkinter as tk
 
@@ -36,6 +36,6 @@ def new_tk():
         try:
             return tk.Tk()
         except tk.TclError as exc:
-            if "usable" not in str(exc) or attempt == 2:
+            if attempt == 2:
                 raise
             time.sleep(0.5)

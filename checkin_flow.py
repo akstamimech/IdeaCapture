@@ -457,7 +457,8 @@ def _apply_cards(shared: _Shared, cards: list[Card], answers: Answers, today: da
     return decisions
 
 
-def apply_daily(root: Path, plan: DailyPlan, answers: Answers, now: datetime) -> DailyRecord:
+def apply_daily(root: Path, plan: DailyPlan, answers: Answers, now: datetime,
+                device: str = "laptop") -> DailyRecord:
     today = plan.for_date
     shared = _Shared(root, today)
     yesterday = _apply_yesterday(shared, plan.commitment, answers)
@@ -479,12 +480,13 @@ def apply_daily(root: Path, plan: DailyPlan, answers: Answers, now: datetime) ->
     decisions += _apply_cards(shared, plan.cards, answers, today)
     _apply_personal(root, plan.personal, answers, today)
     rec = DailyRecord(today, now, yesterday, _apply_next(shared, answers, today), decisions, plan.brief,
-                      held_asked=plan.held_week if plan.held_changes else None)
+                      device=device, held_asked=plan.held_week if plan.held_changes else None)
     write_daily(root, rec)
     return rec
 
 
-def apply_weekly(root: Path, plan: WeeklyPlan, answers: Answers, now: datetime) -> WeeklyRecord:
+def apply_weekly(root: Path, plan: WeeklyPlan, answers: Answers, now: datetime,
+                 device: str = "laptop") -> WeeklyRecord:
     today = plan.for_date
     shared = _Shared(root, today)
     yesterday = _apply_yesterday(shared, plan.commitment, answers)
@@ -502,6 +504,6 @@ def apply_weekly(root: Path, plan: WeeklyPlan, answers: Answers, now: datetime) 
             decisions.append({"kind": "unshown", "thought": t.id, "decision": decision})
     _apply_personal(root, plan.personal, answers, today)
     rec = WeeklyRecord(plan.week, today, now, yesterday, plan.direction,
-                       _apply_next(shared, answers, today), decisions)
+                       _apply_next(shared, answers, today), decisions, device=device)
     write_weekly(root, rec)
     return rec

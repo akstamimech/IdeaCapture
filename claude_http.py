@@ -35,7 +35,8 @@ class _Messages:
                 "content-type": "application/json",
             })
             try:
-                with self._client.opener(request, timeout=wait) as response:
+                opener = self._client.opener or urllib.request.urlopen
+                with opener(request, timeout=wait) as response:
                     data = json.loads(response.read().decode("utf-8"))
                 break
             except urllib.error.HTTPError as e:
@@ -49,7 +50,7 @@ class _Messages:
 
 
 class HttpClient:
-    def __init__(self, api_key: str, timeout: float = 30, opener=urllib.request.urlopen):
+    def __init__(self, api_key: str, timeout: float = 30, opener=None):
         self.api_key = api_key
         self.timeout = timeout
         self.opener = opener

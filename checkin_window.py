@@ -90,7 +90,7 @@ class CheckinWindow(tk.Toplevel):
         self.resizable(False, False)
         outer = tk.Frame(self, bg=p.bg, padx=scaled(self, 22), pady=scaled(self, 18))
         outer.pack(fill="both", expand=True)
-        top = tk.Frame(outer, bg=p.bg)
+        top = self._top = tk.Frame(outer, bg=p.bg)
         top.pack(fill="x", pady=(0, scaled(self, 12)))
         self.heading = tk.Label(top, bg=p.bg, fg=p.ink, font=font("title"), anchor="w")
         self.heading.pack(side="left")
@@ -217,12 +217,15 @@ class CheckinWindow(tk.Toplevel):
         return self._screen_height() - scaled(self, TASKBAR + TITLE_BAR + MARGIN) - self.winfo_reqheight()
 
     def _steady_width(self) -> None:
-        """Draw every screen once, unseen, and keep the window as wide as the widest, so it
-        doesn't change width between screens (fonts differ between PCs)."""
+        """Draw every screen once, unseen, and keep the window as wide as the widest screen or
+        title, so it doesn't change width between screens (fonts differ between PCs)."""
         index, card_index = self.index, self.card_index
         widest = 0
         for i, name in enumerate(self.screens):
             self.index = i
+            self.heading.config(text=TITLES[name])
+            self.update_idletasks()
+            widest = max(widest, self._top.winfo_reqwidth())
             for c in range(len(self._cards()) if name == "cards" else 1):
                 self.card_index = c
                 self.chip_rows, self._area = {}, None

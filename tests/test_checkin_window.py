@@ -614,3 +614,17 @@ def test_daily_shows_changes_screen_when_held_changes(root):
     assert w.answers().changes == {"checkin_time": "later"}
     w.change_vars["checkin_time"].set("confirm")
     assert w.answers().changes == {"checkin_time": "confirm"}
+
+
+def test_width_stays_steady_when_a_title_is_wider_than_the_content(root, monkeypatch):
+    import checkin_window
+    monkeypatch.setitem(checkin_window.TITLES, "personal",
+                        "Personal thoughts (never sent to Claude) with a much longer title than any screen's content")
+    w, _ = make(root, full_weekly())
+    widths = set()
+    for i in range(len(w.screens)):
+        w.index = i
+        w._show()
+        root.update()
+        widths.add(w.winfo_width())
+    assert len(widths) == 1, widths

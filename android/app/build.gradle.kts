@@ -89,6 +89,11 @@ val copySampleVault by tasks.registering(Copy::class) {
 
 android.sourceSets.getByName("main").assets.srcDir(selftestAssets)
 tasks.named("preBuild") { dependsOn(copyPython, copySampleVault) }
+// Chaquopy's and Android's merge steps read the copied files: declare it, so Gradle orders them.
+tasks.matching { it.name.endsWith("PythonSources") }.configureEach { dependsOn(copyPython) }
+tasks.matching { it.name.endsWith("Assets") && it.name != "copySampleVault" }.configureEach {
+    dependsOn(copySampleVault)
+}
 
 chaquopy {
     defaultConfig {

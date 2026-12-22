@@ -72,3 +72,14 @@ class RemindersTest {
             ReminderTimes.summary(s))
     }
 }
+
+class ReminderDecisionTest {
+    @Test
+    fun remindsOnlyWhenDueNotDoneAndSyncedOnce() {
+        assertEquals(true, ReminderTimes.shouldRemind("daily", done = false, everSynced = true))
+        assertEquals(false, ReminderTimes.shouldRemind("daily", done = true, everSynced = true))
+        assertEquals(false, ReminderTimes.shouldRemind(null, done = false, everSynced = true))
+        // Before the first sync the phone can't know whether the laptop already checked in.
+        assertEquals(false, ReminderTimes.shouldRemind("daily", done = false, everSynced = false))
+    }
+}

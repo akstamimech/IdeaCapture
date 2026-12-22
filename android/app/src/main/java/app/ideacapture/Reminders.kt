@@ -77,6 +77,10 @@ object ReminderTimes {
         error("no check-in day")  // days is never empty
     }
 
+    /** Remind only when a check-in is due, not done, and the phone has synced at least once
+     *  (before that it can't know whether the laptop already checked in). */
+    fun shouldRemind(kind: String?, done: Boolean, everSynced: Boolean): Boolean = kind != null && !done && everSynced
+
     fun summary(s: ReminderSchedule): String {
         fun plural(d: DayOfWeek) = d.getDisplayName(TextStyle.FULL, Locale.ENGLISH) + "s"
         val weekdays = setOf(DayOfWeek.MONDAY, DayOfWeek.TUESDAY, DayOfWeek.WEDNESDAY, DayOfWeek.THURSDAY, DayOfWeek.FRIDAY)
@@ -124,7 +128,7 @@ object Reminders {
             runCatching { Sync.down(ctx) }.onFailure { Log.w(TAG, "Sync before the reminder failed: ${it.javaClass.simpleName}") }
             done = doneToday(ctx, kind!!, now)
         }
-        if (kind != null && !done) {
+        if (ReminderTimes.shouldRemind(kind, done, everSynced = Prefs(ctx).lastSync > 0L)) {
             post(ctx)
             alarm(ctx, now.plusHours(1))
         } else {

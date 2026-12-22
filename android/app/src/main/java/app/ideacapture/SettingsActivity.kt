@@ -63,6 +63,9 @@ class SettingsActivity : Activity(), SharedPreferences.OnSharedPreferenceChangeL
         super.onResume()
         prefs.sp.registerOnSharedPreferenceChangeListener(this)
         refresh()
+        // A sign-in started before Android closed the app: keep waiting for it.
+        val pending = PendingSignIn.decode(prefs.pendingSignIn)
+        if (!signingIn && PendingSignIn.resumable(pending)) waitForSignIn(pending!!, openBrowser = false)
         val app = applicationContext
         Thread { runCatching { Reminders.refresh(app) } }.start()
     }
@@ -128,36 +131,57 @@ class SettingsActivity : Activity(), SharedPreferences.OnSharedPreferenceChangeL
     private fun signIn() {
         if (signingIn) return
         signingIn = true
+        prefs.signInMessage = ""
         driveStatus.text = getString(R.string.starting_sign_in)
         Thread {
             try {
                 val code = drive.startSignIn()
-                runOnUiThread { showCode(code) }
-                var done = false
-                while (!done && System.currentTimeMillis() < code.expiresAt) {
-                    Thread.sleep(code.intervalSec * 1000L)
-                    done = drive.pollSignIn(code)
-                }
-                runOnUiThread {
-                    codeView.visibility = View.GONE
-                    if (done) {
-                        Uploads.schedule(this)
-                        Toast.makeText(this, R.string.connected, Toast.LENGTH_SHORT).show()
-                        syncNow()
-                    } else {
-                        driveStatus.text = getString(R.string.code_expired)
-                    }
-                    refresh()
-                }
+                prefs.pendingSignIn = PendingSignIn.encode(code)  // survives Android closing the app
+                runOnUiThread { waitForSignIn(code, openBrowser = true) }
             } catch (e: Exception) {
-                runOnUiThread {
-                    codeView.visibility = View.GONE
-                    driveStatus.text = e.message ?: e.javaClass.simpleName
-                }
-            } finally {
-                signingIn = false
+                finishSignIn(false, e.message ?: e.javaClass.simpleName)
             }
         }.start()
+    }
+
+    /** Waits for the owner to finish signing in in the browser; also resumes after the app was closed. */
+    private fun waitForSignIn(code: OneDrive.DeviceCode, openBrowser: Boolean) {
+        signingIn = true
+        if (openBrowser) showCode(code) else {
+            codeView.text = code.userCode
+            codeView.visibility = View.VISIBLE
+            driveStatus.text = getString(R.string.finish_signing_in)
+        }
+        Thread {
+            try {
+                var done = false
+                while (!done && System.currentTimeMillis() < code.expiresAt) {
+                    done = drive.pollSignIn(code)
+                    if (!done) Thread.sleep(code.intervalSec * 1000L)
+                }
+                finishSignIn(done, if (done) null else getString(R.string.code_expired))
+            } catch (e: Exception) {
+                finishSignIn(false, e.message ?: e.javaClass.simpleName)
+            }
+        }.start()
+    }
+
+    private fun finishSignIn(connected: Boolean, problem: String?) {
+        prefs.pendingSignIn = ""
+        prefs.signInMessage = problem.orEmpty()
+        if (problem != null) android.util.Log.w(TAG, "OneDrive sign-in didn't finish: $problem")
+        if (connected) android.util.Log.i(TAG, "Connected to OneDrive")
+        signingIn = false
+        runOnUiThread {
+            if (isDestroyed) return@runOnUiThread
+            codeView.visibility = View.GONE
+            if (connected) {
+                Uploads.schedule(this)
+                Toast.makeText(this, R.string.connected, Toast.LENGTH_SHORT).show()
+                syncNow()
+            }
+            refresh()
+        }
     }
 
     private fun showCode(code: OneDrive.DeviceCode) {
@@ -300,9 +324,11 @@ class SettingsActivity : Activity(), SharedPreferences.OnSharedPreferenceChangeL
 
     private fun refresh() {
         if (!signingIn) {
-            driveStatus.text = getString(
-                if (TokenStore(this).connected) R.string.status_connected else R.string.status_not_connected,
-            )
+            driveStatus.text = when {
+                TokenStore(this).connected -> getString(R.string.status_connected)
+                prefs.signInMessage.isNotEmpty() -> getString(R.string.sign_in_problem, prefs.signInMessage)
+                else -> getString(R.string.status_not_connected)
+            }
         }
         syncStatus.text = when {
             prefs.clientId.isEmpty() -> getString(R.string.sync_need_client_id)

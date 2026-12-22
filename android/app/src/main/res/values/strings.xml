@@ -87,4 +87,6 @@
     <string name="allow_background">Don\'t let Android stop reminders</string>
     <string name="background_already">Already allowed.</string>
     <string name="checkin_shortcut">Check in</string>
+    <string name="finish_signing_in">Finish signing in in your browser with this code. The app is waiting.</string>
+    <string name="sign_in_problem">Sign-in didn\'t finish: %1$s</string>
 </resources>

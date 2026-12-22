@@ -56,6 +56,16 @@ class Prefs(context: Context) {
         get() = sp.getString("last_notice", "").orEmpty()
         set(v) = sp.edit().putString("last_notice", v).apply()
 
+    /** A sign-in waiting for the owner in the browser (PendingSignIn.encode), or "". */
+    var pendingSignIn: String
+        get() = sp.getString("pending_sign_in", "").orEmpty()
+        set(v) = sp.edit().putString("pending_sign_in", v).commit().let { }
+
+    /** Why the last sign-in failed, shown until the next attempt or success. */
+    var signInMessage: String
+        get() = sp.getString("sign_in_message", "").orEmpty()
+        set(v) = sp.edit().putString("sign_in_message", v).apply()
+
     var lastUploadError: String
         get() = sp.getString("last_upload_error", "").orEmpty()
         set(v) = sp.edit().putString("last_upload_error", v).apply()

@@ -161,7 +161,7 @@ class CheckinWindow(tk.Toplevel):
             out.append("decisions")
         if self._cards():
             out.append("cards")
-        if self.weekly and self.plan.held_changes:
+        if getattr(self.plan, "held_changes", None):  # daily too, after a review done on the phone
             out.append("changes")
         if self.weekly and self.plan.unshown:
             out.append("unshown")
@@ -618,11 +618,21 @@ class CheckinWindow(tk.Toplevel):
         if self.plan.commitment is not None and not self.result_var.get():
             self._goto("yesterday", "Did you do it? Pick yes, partly or no.")
             return False
-        next_text = self.next_var.get().strip()
-        if not next_text:
+        if not self.next_var.get().strip():
             self._goto("next", "Pick or type your next one thing.")
             return False
-        answers = Answers(
+        answers = self.answers()
+        if self.on_done(answers) is False:
+            self.message.config(text="Couldn't save your check-in. Your answers are still here; "
+                                     "try Finish again in a moment.", fg=self.palette.warn)
+            return False
+        self.destroy()
+        return True
+
+    def answers(self) -> Answers:
+        """The answers as they stand on screen."""
+        next_text = self.next_var.get().strip()
+        return Answers(
             result=self.result_var.get() or None,
             note=self.note_var.get().strip(),
             idea_done=bool(self.idea_done_var.get()),
@@ -639,9 +649,3 @@ class CheckinWindow(tk.Toplevel):
                    for k, v in self.card_vars.items()},
             unshown={k: v.get() for k, v in self.unshown_vars.items()},
         )
-        if self.on_done(answers) is False:
-            self.message.config(text="Couldn't save your check-in. Your answers are still here; "
-                                     "try Finish again in a moment.", fg=self.palette.warn)
-            return False
-        self.destroy()
-        return True

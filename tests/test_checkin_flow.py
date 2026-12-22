@@ -573,3 +573,46 @@ def test_weekly_circling_sees_caught_up_echo(vault, now):
     apply_daily(vault, plan, Answers(next_text="x"), at(day))
     weekly = prepare_weekly(vault, SUNDAY, FakeIndex(), FakeAdvisor(), 0.75)
     assert idea.id in {item.thought.id for item in weekly.circling}
+
+
+# -- held settings changes after a review done on the phone ------------------------------------
+
+def _weekly(vault, now, d, device):
+    from checkins import WeeklyRecord, iso_week, write_weekly
+    write_weekly(vault, WeeklyRecord(iso_week(d), d, now, None, None, None, [], device=device))
+
+
+def test_needs_held_changes_after_phone_review(vault, now):
+    from checkin_flow import needs_held_changes
+    _weekly(vault, now, SUNDAY, "phone")
+    assert needs_held_changes(vault, date(2026, 12, 21)) == "2026-W51"
+
+
+def test_no_held_changes_after_laptop_review(vault, now):
+    from checkin_flow import needs_held_changes
+    _weekly(vault, now, SUNDAY, "laptop")
+    assert needs_held_changes(vault, date(2026, 12, 21)) is None
+
+
+def test_held_changes_too_old_are_left_for_the_next_review(vault, now):
+    from checkin_flow import needs_held_changes
+    _weekly(vault, now, SUNDAY, "phone")
+    assert needs_held_changes(vault, date(2027, 1, 5)) is None
+
+
+def test_held_changes_asked_once(vault, now):
+    from checkin_flow import needs_held_changes
+    _weekly(vault, now, SUNDAY, "phone")
+    monday = date(2026, 12, 21)
+    plan = prepare_daily(vault, monday, FakeIndex(), FakeAdvisor(), 0.75)
+    plan.held_changes = [("checkin_time", "Check-in at 21:00 instead of 18:00", "2026-12-14")]
+    plan.held_week = needs_held_changes(vault, monday)
+    rec = apply_daily(vault, plan, Answers(next_text="x", changes={"checkin_time": "later"}), at(monday, 18))
+    assert rec.held_asked == "2026-W51" and load_daily(vault, monday).held_asked == "2026-W51"
+    assert needs_held_changes(vault, date(2026, 12, 22)) is None
+
+
+def test_daily_without_held_changes_records_none(vault, now):
+    plan = prepare_daily(vault, TODAY, FakeIndex(), FakeAdvisor(), 0.75)
+    assert plan.held_changes == [] and plan.held_week is None
+    assert apply_daily(vault, plan, Answers(next_text="x"), now).held_asked is None

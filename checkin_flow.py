@@ -84,6 +84,10 @@ class DailyPlan:
     # and notes marked so earlier that were checked now.
     unchecked: list[str] = field(default_factory=list)
     echo_rechecked: list[str] = field(default_factory=list)
+    # Settings changes on hold, asked here because last week's review was done on the phone
+    # (filled by the app, like WeeklyPlan.held_changes), and that review's ISO week.
+    held_changes: list[tuple[str, str, str]] = field(default_factory=list)
+    held_week: str | None = None
 
 
 @dataclass
@@ -252,6 +256,22 @@ def _ref_text(ref: str, by_id: dict[str, Thought], commitment: Commitment | None
     if kind == "week":
         return lines.get(key, "")
     return ""
+
+
+def needs_held_changes(root: Path, today: date) -> str | None:
+    """The ISO week of the latest weekly review if it was done on the phone (which can't decide
+    held settings changes), is from this week or last week, and no daily check-in since asked
+    about it; else None. The laptop then asks at its next daily check-in."""
+    weeklies = [r for r in records_between(root, today - timedelta(days=13), today) if isinstance(r, WeeklyRecord)]
+    if not weeklies:
+        return None
+    last = weeklies[-1]
+    if last.device != "phone" or last.week not in (iso_week(today), iso_week(today - timedelta(days=7))):
+        return None
+    for r in records_between(root, last.for_date, today):
+        if isinstance(r, DailyRecord) and r.held_asked == last.week:
+            return None
+    return last.week
 
 
 def prepare_weekly(root: Path, today: date, index: EchoIndex, advisor: Advisor, threshold: float) -> WeeklyPlan:
@@ -458,7 +478,8 @@ def apply_daily(root: Path, plan: DailyPlan, answers: Answers, now: datetime) ->
         shared.set(tid, echo_checked=True)
     decisions += _apply_cards(shared, plan.cards, answers, today)
     _apply_personal(root, plan.personal, answers, today)
-    rec = DailyRecord(today, now, yesterday, _apply_next(shared, answers, today), decisions, plan.brief)
+    rec = DailyRecord(today, now, yesterday, _apply_next(shared, answers, today), decisions, plan.brief,
+                      held_asked=plan.held_week if plan.held_changes else None)
     write_daily(root, rec)
     return rec
 

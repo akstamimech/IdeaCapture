@@ -602,3 +602,15 @@ def test_conflict_comes_first_and_a_blocked_decision_says_why(root):
     assert "different way" in w.message.cget("text")
     row, area = w.chip_rows["conflict:big|thought:o1"], w.card_area.canvas
     assert area.winfo_rooty() <= row.winfo_rooty() < area.winfo_rooty() + area.winfo_height()
+
+
+def test_daily_shows_changes_screen_when_held_changes(root):
+    plan = full_daily()
+    plan.held_changes = [("checkin_time", "Check-in at 21:00 instead of 18:00", "2026-12-14")]
+    plan.held_week = "2026-W51"
+    w, got = make(root, plan)
+    assert "changes" in w.screens
+    assert w.screens.index("changes") > w.screens.index("cards")
+    assert w.answers().changes == {"checkin_time": "later"}
+    w.change_vars["checkin_time"].set("confirm")
+    assert w.answers().changes == {"checkin_time": "confirm"}

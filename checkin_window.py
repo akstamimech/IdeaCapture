@@ -24,6 +24,8 @@ LIST_HEIGHT = 300
 CARD_HEIGHT = 250
 SETTLE = 0.4      # seconds a new note's chips ignore clicks (double-click guard)
 TASKBAR, TITLE_BAR, MARGIN = 48, 32, 8  # at 100% scaling
+MAX_HEIGHT = 480  # the window's tallest, at 100% scaling (720 px at 150%)
+STEP_LINES, MIN_STEP_LINES = 4, 2
 
 TITLES = {
     "brief": "What you've been thinking about",
@@ -101,7 +103,8 @@ class CheckinWindow(tk.Toplevel):
         self.heading.pack(side="left")
         self.dots = Dots(top, len(self.screens), 0, p)
         self.dots.pack(side="right")
-        tk.Frame(outer, bg=p.bg, width=scaled(self, 560), height=0).pack()  # keeps the width steady
+        self._spacer = tk.Frame(outer, bg=p.bg, width=scaled(self, 560), height=0)  # keeps the width steady
+        self._spacer.pack()
         self.body = tk.Frame(outer, bg=p.bg)
         self.body.pack(fill="both", expand=True)
         self.message = tk.Label(outer, bg=p.bg, fg=p.warn, font=font("small"), anchor="w",
@@ -125,6 +128,7 @@ class CheckinWindow(tk.Toplevel):
         self.bind("<Escape>", lambda e: self.close_request())
         if forced:
             self.attributes("-topmost", True)
+        self._steady_width()
         self._show()
         self._center()
         self.lift()
@@ -239,15 +243,41 @@ class CheckinWindow(tk.Toplevel):
         """Lowest y the window's top may take so the title bar, window and taskbar all fit."""
         return self._screen_height() - scaled(self, TASKBAR + TITLE_BAR + MARGIN) - self.winfo_reqheight()
 
+    def _steady_width(self) -> None:
+        """Draw every screen once, unseen, and keep the window as wide as the widest, so it
+        doesn't change width between screens (fonts differ between PCs)."""
+        index, card_index = self.index, self.card_index
+        widest = 0
+        for i, name in enumerate(self.screens):
+            self.index = i
+            for c in range(len(self._cards()) if name == "cards" else 1):
+                self.card_index = c
+                self.chip_rows, self._area = {}, None
+                getattr(self, f"_screen_{name}")(self.body)
+                self.update_idletasks()
+                widest = max(widest, self.body.winfo_reqwidth())
+                for child in self.body.winfo_children():
+                    child.destroy()
+        self.index, self.card_index = index, card_index
+        self._spacer.configure(width=max(scaled(self, 560), widest))
+
     def _fit_screen(self) -> None:
-        """Shrink the scrolling part if the screen is too short, and keep the window on screen."""
+        """Shrink the scrolling part (or the step box) if the window is too tall for the screen
+        or for MAX_HEIGHT, and keep the window on screen."""
         self.update_idletasks()
-        available = self._screen_height() - scaled(self, TASKBAR + TITLE_BAR + MARGIN)
+        available = min(self._screen_height() - scaled(self, TASKBAR + TITLE_BAR + MARGIN),
+                        scaled(self, MAX_HEIGHT))
         excess = self.winfo_reqheight() - available
         area = self._area
         if excess > 0 and area is not None:
             height = int(area.canvas["height"])
             area.canvas.configure(height=max(scaled(self, 100), height - excess))
+            self.update_idletasks()
+        box = getattr(self, "step_box", None)
+        if excess > 0 and area is None and self.current == "next" and box is not None and box.winfo_exists():
+            line = max(1, box.winfo_reqheight() // max(1, int(box["height"])))
+            lines = max(MIN_STEP_LINES, int(box["height"]) - -(-excess // line))
+            box.configure(height=lines)
             self.update_idletasks()
         if self.winfo_ismapped() and self.winfo_y() > self._bottom_limit():
             self.geometry(f"+{self.winfo_x()}+{max(0, self._bottom_limit())}")
@@ -474,7 +504,7 @@ class CheckinWindow(tk.Toplevel):
         self._button(body, "Make it concrete", self.make_concrete, quiet=True).pack(anchor="w")
         self._quiet(body, "The step you're committing to (edit freely)", wrap=WRAP).pack(
             fill="x", pady=(scaled(self, 8), 0))
-        self.step_box = tk.Text(body, width=1, height=4, wrap="word", font=font("body"), relief="flat", bg=p.chip,
+        self.step_box = tk.Text(body, width=1, height=STEP_LINES, wrap="word", font=font("body"), relief="flat", bg=p.chip,
                                 fg=p.ink, insertbackground=p.ink, padx=8, pady=6, highlightthickness=1,
                                 highlightbackground=p.border, highlightcolor=p.accent)
         self.step_box.pack(fill="x")
